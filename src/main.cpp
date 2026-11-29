@@ -1,9 +1,8 @@
 #include "Knapsack/knapsack.hpp"
 #include "Knapsack/knapsackdpdag_impl.hpp"
 #include "phases.hpp"
-#include "time.hpp"
-#include <argparse/argparse.hpp>
 #include <algorithm>
+#include <argparse/argparse.hpp>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -12,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <omp.h>
 #include <optional>
 #include <random>
 #include <spdlog/spdlog.h>
@@ -19,7 +19,6 @@
 #include <string>
 #include <unistd.h>
 #include <vector>
-#include <omp.h>
 
 #ifdef KP_GPU
 #include "knapsackdp.hpp"
@@ -79,6 +78,19 @@ int env_int(const char *name, int fallback)
 	}
 }
 
+/// Maps the --first-touch CLI value to the DP-table initialization mode shared
+/// by knapsackdp and knapsackdpdag.
+std::optional<FirstTouchMode> parse_first_touch(const std::string &value)
+{
+	if (value == "full")
+		return FirstTouchMode::Full;
+	if (value == "prefault")
+		return FirstTouchMode::Prefault;
+	if (value == "row0")
+		return FirstTouchMode::Row0;
+	return std::nullopt;
+}
+
 std::string trim(const std::string &s)
 {
 	const auto begin = s.find_first_not_of(" \t\r\n");
@@ -131,6 +143,9 @@ int main(int argc, char **argv)
 	program.add_argument("--numItems").scan<'i', int>().default_value(30).help("Number of items");
 	program.add_argument("--numThreads").scan<'i', int>().default_value(1).help("Number of threads");
 	program.add_argument("--capacity").scan<'i', int>().default_value(1000).help("Knapsack capacity");
+	program.add_argument("--first-touch")
+		.default_value(std::string("prefault"))
+		.help("knapsackdp/knapsackdpdag DP-table initialization: full, prefault, row0 (default: prefault)");
 	program.add_argument("--minWeight").scan<'i', int>().default_value(1).help("Minimum weight");
 	program.add_argument("--maxWeight").scan<'i', int>().default_value(50).help("Maximum weight");
 	program.add_argument("--minValue").scan<'i', int>().default_value(1).help("Minimum value");
@@ -138,9 +153,13 @@ int main(int argc, char **argv)
 	program.add_argument("--save")
 		.default_value(std::string("results.json"))
 		.help("Output JSON file for results (empty string disables saving)");
-	program.add_argument("--itemBlock").scan<'i', int>().default_value(10)
+	program.add_argument("--itemBlock")
+		.scan<'i', int>()
+		.default_value(10)
 		.help("Item block size for knapsackdpdag (default: 10)");
-	program.add_argument("--capBlock").scan<'i', int>().default_value(0)
+	program.add_argument("--capBlock")
+		.scan<'i', int>()
+		.default_value(0)
 		.help("Capacity block size for knapsackdpdag (default: 0)");
 	program.add_argument("--dump-instance").flag().help("Print the generated instance and exit");
 
@@ -161,6 +180,15 @@ int main(int argc, char **argv)
 	{
 		fmt::print(stderr, "Error: unknown test '{}'. Allowed values: knapsackdp, knapsackdpdag, knapsackdp_gpu\n",
 				   test);
+		return 1;
+	}
+
+	const std::string firstTouchArg = program.get<std::string>("--first-touch");
+	const std::optional<FirstTouchMode> firstTouchMode = parse_first_touch(firstTouchArg);
+	if (!firstTouchMode)
+	{
+		fmt::print(stderr, "Error: unknown --first-touch value '{}'. Allowed values: full, prefault, row0\n",
+				   firstTouchArg);
 		return 1;
 	}
 
@@ -207,11 +235,11 @@ int main(int argc, char **argv)
 	KnapsackSolution solution;
 	if (test == "knapsackdp")
 	{
-		solution = knapsackdp(weights, values, capacity);
+		solution = knapsackdp(weights, values, capacity, *firstTouchMode);
 	}
 	else if (test == "knapsackdpdag")
 	{
-		solution = knapsackdpdag(weights, values, capacity, itemBlock, capBlock);
+		solution = knapsackdpdag(weights, values, capacity, itemBlock, capBlock, *firstTouchMode);
 	}
 	else // knapsackdp_gpu
 	{
@@ -226,10 +254,16 @@ int main(int argc, char **argv)
 	const auto end = std::chrono::steady_clock::now();
 	const double duration = std::chrono::duration<double>(end - start).count();
 
-	fmt::print("{}: {:.4f}s | Items: {} | Profit: {} | Weight: {}\n", test, duration, numItems, solution.totalValue,
+	fmt::print("{}: {:.4f}s | Items: {} | Profit: {} | Weight: {}", test, duration, numItems, solution.totalValue,
 			   solution.totalWeight);
+	// Both DP solvers use the shared (n + 1) x (capacity + 1) arena and the
+	// same selectable first-touch strategy; record it for either one.
+	if (test == "knapsackdp" || test == "knapsackdpdag")
+		fmt::print(" | first_touch_mode={}", firstTouchArg);
+	fmt::print("\n");
 
-	// Coarse phases recorded by the solver (always on, see phases.hpp).
+	// Wall-clock phases recorded by the solver (coarse phases and the
+	// fine-grained sections, see phases.hpp).
 	const auto phases = PhaseTimes::instance().get();
 	std::string phasesJson = "{";
 	for (std::size_t k = 0; k < phases.size(); ++k)
@@ -243,7 +277,7 @@ int main(int argc, char **argv)
 		fmt::print("\n");
 	}
 
-	const auto sections = TimeSectionRegister::instance().get_all_sections();
+	const auto sections = PhaseTimes::instance().get_all_sections();
 	if (!sections.empty())
 	{
 		fmt::print("  Time sections:\n");
@@ -251,17 +285,16 @@ int main(int argc, char **argv)
 		ordered.reserve(sections.size());
 		for (const auto &[name, section] : sections)
 			ordered.emplace_back(&name, &section);
-		std::sort(ordered.begin(), ordered.end(),
-				  [](const auto &a, const auto &b) { return *a.first < *b.first; });
+		std::sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) { return *a.first < *b.first; });
 		for (const auto &[name, section] : ordered)
 			fmt::print("    {}: count={} mean={:.4f}ms min={:.4f}ms max={:.4f}ms\n", *name, section->count,
 					   section->mean, section->min, section->max);
 	}
 
-	std::optional<DAGStats> dagStats;
+	std::optional<DAGLevelViewStats> dagStats;
 	if (test == "knapsackdpdag")
 	{
-		dagStats = get_dag_stats();
+		dagStats = last_dag_view().get_dag_stats();
 		fmt::print("    DAG stats: tiles={} edges={} levels={}\n", dagStats->tiles, dagStats->edges, dagStats->levels);
 		if (dagStats->levels > 0)
 			fmt::print("    wavefront widths: min={:.0f} median={:.1f} mean={:.2f} max={:.0f}\n",
@@ -276,44 +309,29 @@ int main(int argc, char **argv)
 	const int processors =
 		test == "knapsackdp_gpu" ? env_int("KP_GPU_THREADS", numThreads) : env_int("OMP_NUM_THREADS", numThreads);
 
-	std::string timeSections;
-	if (sections.empty())
-	{
-		timeSections = "{}";
-	}
-	else
-	{
-		timeSections = "{";
-		bool first = true;
-		for (const auto &[name, section] : sections)
-		{
-			if (!first)
-				timeSections += ", ";
-			first = false;
-			fmt::format_to(std::back_inserter(timeSections),
-						   "\"{}\": {{\"count\": {}, \"mean\": {}, \"min\": {}, \"max\": {}, \"variance\": {}}}", name,
-						   section.count, section.mean, section.min, section.max, section.variance);
-		}
-		timeSections += "}";
-	}
+	const std::string timeSections = PhaseTimes::instance().as_json();
 
 	std::string entry = fmt::format(
 		"{{\"hostname\": \"{}\", \"testname\": \"{}\", \"testtype\": \"shared memory\", \"time\": {}, "
 		"\"processors\": {}, \"solution_weight\": {}, \"solution_profit\": {}, \"capacity\": {}, \"num_items\": {}, "
 		"\"min_weight\": {}, \"max_weight\": {}, \"seed\": {}, \"time_sections\": {}, \"phases\": {}",
-		json_escape(hostname), test, duration, processors, solution.totalWeight, solution.totalValue, capacity, numItems,
-		minWeight, maxWeight, seed, timeSections, phasesJson);
+		json_escape(hostname), test, duration, processors, solution.totalWeight, solution.totalValue, capacity,
+		numItems, minWeight, maxWeight, seed, timeSections, phasesJson);
 
 	if (test == "knapsackdpdag")
 		fmt::format_to(std::back_inserter(entry), ", \"item_block\": {}, \"cap_block\": {}", itemBlock, capBlock);
 
 	if (test == "knapsackdpdag" && dagStats && dagStats->levels > 0)
-		fmt::format_to(
-			std::back_inserter(entry),
-			", \"frontier_distribution\": {{\"min\": {}, \"median\": {}, \"mean\": {}, \"max\": {}}}, "
-			"\"dag\": {{\"tiles\": {}, \"edges\": {}, \"levels\": {}}}",
-			ba::min(dagStats->frontier), ba::median(dagStats->frontier), ba::mean(dagStats->frontier),
-			ba::max(dagStats->frontier), dagStats->tiles, dagStats->edges, dagStats->levels);
+		fmt::format_to(std::back_inserter(entry),
+					   ", \"frontier_distribution\": {{\"min\": {}, \"median\": {}, \"mean\": {}, \"max\": {}}}, "
+					   "\"dag\": {{\"tiles\": {}, \"edges\": {}, \"levels\": {}}}",
+					   ba::min(dagStats->frontier), ba::median(dagStats->frontier), ba::mean(dagStats->frontier),
+					   ba::max(dagStats->frontier), dagStats->tiles, dagStats->edges, dagStats->levels);
+
+	// Both DP solvers share the selectable first-touch strategy (the DAG now
+	// uses the same arena), so record it for either of them.
+	if (test == "knapsackdp" || test == "knapsackdpdag")
+		fmt::format_to(std::back_inserter(entry), ", \"first_touch_mode\": \"{}\"", firstTouchArg);
 
 	entry += "}";
 

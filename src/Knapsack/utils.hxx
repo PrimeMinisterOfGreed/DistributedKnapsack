@@ -2,7 +2,7 @@
 #include "Knapsack/knapsackcopa.hpp"
 #include "concepts.hxx"
 #include "panic.hpp"
-#include "time.hpp"
+#include "phases.hpp"
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -146,8 +146,8 @@ std::vector<CopaSubset> generate_copa_subsets(std::ranges::input_range auto &&r,
 		const int v = items[item_idx].second;
 
 		// Pass 1: parallel add -> shifted.
-		START_BLOCK("GenerateCopaSubset::AddItem");
 		{
+			OpenMPScopedPhaseTimer phase("GenerateCopaSubset::AddItem");
 			std::span<CopaSubset> shifted(scratch.data(), size);
 			if (size >= MIN_PARALLEL_SIZE && numthreads > 1)
 			{
@@ -167,11 +167,10 @@ std::vector<CopaSubset> generate_copa_subsets(std::ranges::input_range auto &&r,
 				}
 			}
 		}
-		END_BLOCK("GenerateCopaSubset::AddItem");
 
 		// Pass 2: parallel merge -> nxt (coarse co-rank slices, one per thread).
-		START_BLOCK("GenerateCopaSubset::Merge");
 		{
+			OpenMPScopedPhaseTimer phase("GenerateCopaSubset::Merge");
 			auto cur_span = std::span<CopaSubset>(cur->data(), size);
 			auto shifted_span = std::span<CopaSubset>(scratch.data(), size);
 			auto out_span = std::span<CopaSubset>(nxt->data(), 2 * size);
@@ -185,7 +184,6 @@ std::vector<CopaSubset> generate_copa_subsets(std::ranges::input_range auto &&r,
 						   out_span.begin());
 			}
 		}
-		END_BLOCK("GenerateCopaSubset::Merge");
 
 		std::swap(cur, nxt);
 		size *= 2;

@@ -19,6 +19,10 @@ target_sources(${UT_TARGET_NAME} PUBLIC
 target_include_directories(${UT_TARGET_NAME} PUBLIC ${TGT_INCLUDE_DIRS})
 target_link_libraries(${UT_TARGET_NAME} PUBLIC ${TGT_LIBRARIES} PRIVATE GTest::gtest GTest::gtest_main  fmt::fmt)
 
+if(ENABLE_TIMERS)
+  target_compile_definitions(${UT_TARGET_NAME} PUBLIC ENABLE_TIMERS=1)
+endif()
+
 add_test(
     NAME python_hello_test
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_hello.py

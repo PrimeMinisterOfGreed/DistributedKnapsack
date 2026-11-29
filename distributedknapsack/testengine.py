@@ -10,7 +10,7 @@ from pathlib import Path
 from mpi4py import MPI  # type: ignore
 from libdistributed_knapsack import (KnapsackArguments, KnapsackSolution, knapsackdp, knapsackcopa,
                                      knapsackcopasequential, knapsackdpdag, knapsackdpmpi, knapsackdpgpu,
-                                     get_all_sections, get_dag_stats)
+                                     get_all_sections, get_phases_json, get_dag_stats)
 
 
 def ensure_mpi_initialized() -> None:
@@ -125,7 +125,7 @@ class TestRegister:
 
     def _append_result(self, test_name: str, test: BenchmarkTest,
                        duration: float, result: KnapsackSolution,
-                       sections: dict, stats) -> None:
+                       stats) -> None:
         """Append test result (with time sections and DAG frontier stats) to JSON file."""
         if not self._save_file:
             return
@@ -147,16 +147,7 @@ class TestRegister:
             'min_weight': self._min_weight,
             'max_weight': self._max_weight,
             'seed': self._seed,
-            'time_sections': {
-                section_name: {
-                    'count': section.count,
-                    'mean': section.mean,
-                    'min': section.min,
-                    'max': section.max,
-                    'variance': section.variance,
-                }
-                for section_name, section in sections.items()
-            },
+            'time_sections': json.loads(get_phases_json()),
         }
 
         if test.is_dag_test:
@@ -223,7 +214,7 @@ class TestRegister:
                           f"max={stats.frontierMax:.0f}")
 
             if self._save_file:
-                self._append_result(test_name, test, duration, result, sections, stats)
+                self._append_result(test_name, test, duration, result, stats)
 
 
 

@@ -1,5 +1,5 @@
 #include "knapsackcopa.hpp"
-#include "time.hpp"
+#include "phases.hpp"
 #include "utils.hxx"
 #include <algorithm>
 #include <omp.h>
@@ -8,18 +8,21 @@
 std::optional<KnapsackSolution> knapsackcopasequential(const std::vector<int> &weights, const std::vector<int> &values,
 													   int capacity)
 {
+	PhaseTimes::instance().clear();
 	using namespace std::views;
 	auto list = zip(weights, values);
 	auto Alist = take(list, list.size() / 2);
 	auto Blist = drop(list, list.size() / 2);
 
 	std::vector<CopaSubset> A, B;
-	START_BLOCK("generate_copa_subsets(Alist)");
-	A = generate_copa_subsets(Alist);
-	END_BLOCK("generate_copa_subsets(Alist)");
-	START_BLOCK("generate_copa_subsets(Blist)");
-	B = generate_copa_subsets(Blist, 1, true);
-	END_BLOCK("generate_copa_subsets(Blist)");
+	{
+		OpenMPScopedPhaseTimer phase("generate_copa_subsets(Alist)");
+		A = generate_copa_subsets(Alist);
+	}
+	{
+		OpenMPScopedPhaseTimer phase("generate_copa_subsets(Blist)");
+		B = generate_copa_subsets(Blist, 1, true);
+	}
 
 	auto N = static_cast<int>(B.size());
 	// Step 1: Compute suffix max for B (MaxBj and Lj)
@@ -27,21 +30,22 @@ std::optional<KnapsackSolution> knapsackcopasequential(const std::vector<int> &w
 	std::vector<int> L(N);
 	MaxB[N - 1] = B[N - 1].totalValue;
 	L[N - 1] = static_cast<int>(N - 1);
-	START_BLOCK("suffix max for B");
-	for (int i = static_cast<int>(N - 2); i >= 0; i--)
 	{
-		if (B[i].totalValue > MaxB[i + 1])
+		OpenMPScopedPhaseTimer phase("suffix max for B");
+		for (int i = static_cast<int>(N - 2); i >= 0; i--)
 		{
-			MaxB[i] = B[i].totalValue;
-			L[i] = i;
-		}
-		else
-		{
-			MaxB[i] = MaxB[i + 1];
-			L[i] = L[i + 1];
+			if (B[i].totalValue > MaxB[i + 1])
+			{
+				MaxB[i] = B[i].totalValue;
+				L[i] = i;
+			}
+			else
+			{
+				MaxB[i] = MaxB[i + 1];
+				L[i] = L[i + 1];
+			}
 		}
 	}
-	END_BLOCK("suffix max for B");
 
 	// Step 2: Search for optimal solution
 	int bestValue = 0;
@@ -49,22 +53,23 @@ std::optional<KnapsackSolution> knapsackcopasequential(const std::vector<int> &w
 
 	int i = 0, j = 0;
 
-	START_BLOCK("two-pointer search for optimal solution");
-	while (i < static_cast<int>(A.size()) && j < static_cast<int>(N))
 	{
-		if (A[i].totalWeight + B[j].totalWeight > capacity)
+		OpenMPScopedPhaseTimer phase("two-pointer search for optimal solution");
+		while (i < static_cast<int>(A.size()) && j < static_cast<int>(N))
 		{
-			j++;
-			continue;
+			if (A[i].totalWeight + B[j].totalWeight > capacity)
+			{
+				j++;
+				continue;
+			}
+			if (A[i].totalValue + MaxB[j] > bestValue)
+			{
+				bestValue = A[i].totalValue + MaxB[j];
+				X1 = {i, L[j]};
+			}
+			i++;
 		}
-		if (A[i].totalValue + MaxB[j] > bestValue)
-		{
-			bestValue = A[i].totalValue + MaxB[j];
-			X1 = {i, L[j]};
-		}
-		i++;
 	}
-	END_BLOCK("two-pointer search for optimal solution");
 
 	// Step 3: Build solution
 	auto best = A[X1.first] << B[X1.second];
@@ -80,6 +85,7 @@ std::optional<KnapsackSolution> knapsackcopasequential(const std::vector<int> &w
 std::optional<KnapsackSolution> knapsackcopa(const std::vector<int> &weights, const std::vector<int> &values,
 											 int capacity)
 {
+	PhaseTimes::instance().clear();
 	using namespace std::views;
 	auto list = zip(weights, values);
 
@@ -93,28 +99,33 @@ std::optional<KnapsackSolution> knapsackcopa(const std::vector<int> &weights, co
 	auto Alist = take(list, n / 2);
 	auto Blist = drop(list, n / 2);
 	std::vector<CopaSubset> A, B;
-	START_BLOCK("generate_copa_subsets(Alist)");
-	A = generate_copa_subsets(Alist, numThreads);
-	END_BLOCK("generate_copa_subsets(Alist)");
+	{
+		OpenMPScopedPhaseTimer phase("generate_copa_subsets(Alist)");
+		A = generate_copa_subsets(Alist, numThreads);
+	}
 
-	START_BLOCK("generate_copa_subsets(Blist)");
-	B = generate_copa_subsets(Blist, numThreads, true);
-	END_BLOCK("generate_copa_subsets(Blist)");
+	{
+		OpenMPScopedPhaseTimer phase("generate_copa_subsets(Blist)");
+		B = generate_copa_subsets(Blist, numThreads, true);
+	}
 	int N = static_cast<int>(B.size());
 	// Stage 2 : Parallel suffix max for B (MaxBj and Lj)
 	std::vector<CopaBlock> blocksA(numThreads);
 	std::vector<CopaBlock> blocksB(numThreads);
-	START_BLOCK("distribute blocks A");
-	distribute_block_per_processor(A, blocksA, numThreads);
-	END_BLOCK("distribute blocks A");
-	START_BLOCK("distribute blocks B");
-	distribute_block_per_processor(B, blocksB, numThreads);
-	END_BLOCK("distribute blocks B");
+	{
+		OpenMPScopedPhaseTimer phase("distribute blocks A");
+		distribute_block_per_processor(A, blocksA, numThreads);
+	}
+	{
+		OpenMPScopedPhaseTimer phase("distribute blocks B");
+		distribute_block_per_processor(B, blocksB, numThreads);
+	}
 	// Stage 3: Parallel pruning
 	std::vector<std::pair<CopaBlock, CopaBlock>> remainingPairs;
-	START_BLOCK("prune blocks");
-	prune(blocksA, blocksB, remainingPairs, capacity, numThreads);
-	END_BLOCK("prune blocks");
+	{
+		OpenMPScopedPhaseTimer phase("prune blocks");
+		prune(blocksA, blocksB, remainingPairs, capacity, numThreads);
+	}
 
 	// Stages 4+5: For each remaining block pair, compute suffix max and search
 	int k = static_cast<int>(remainingPairs.size());
@@ -124,9 +135,10 @@ std::optional<KnapsackSolution> knapsackcopa(const std::vector<int> &weights, co
 	std::vector<int> localBestAIdx(k, 0);
 	std::vector<int> localBestBIdx(k, 0);
 
-	START_BLOCK("parallel save max");
-	parallel_save_max(remainingPairs, localBestVal, localBestAIdx, localBestBIdx, capacity);
-	END_BLOCK("parallel save max");
+	{
+		OpenMPScopedPhaseTimer phase("parallel save max");
+		parallel_save_max(remainingPairs, localBestVal, localBestAIdx, localBestBIdx, capacity);
+	}
 
 // Reduce across all remaining pairs
 #pragma omp parallel for num_threads(numThreads)

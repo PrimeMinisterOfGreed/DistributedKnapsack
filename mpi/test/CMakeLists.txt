@@ -1,8 +1,6 @@
 find_package(GTest REQUIRED CONFIG)
 
-# COPA MPI test is temporarily excluded from this target.
 file(GLOB MPI_TEST_SOURCES  *.cpp *.c)
-list(FILTER MPI_TEST_SOURCES EXCLUDE REGEX ".*copa.*")
 
 add_executable(${UT_TARGET_NAME}_mpi ${MPI_TEST_SOURCES} ${SRC_LIST})
 target_sources(${UT_TARGET_NAME}_mpi PUBLIC

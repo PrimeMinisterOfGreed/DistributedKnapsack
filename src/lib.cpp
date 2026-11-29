@@ -1,6 +1,6 @@
 #include "Knapsack/knapsack.hpp"
 #include "Knapsack/knapsackdpdag_impl.hpp"
-#include "time.hpp"
+#include "phases.hpp"
 #include <iostream>
 #include <pybind11/cast.h>
 #include <pybind11/pybind11.h>
@@ -142,17 +142,18 @@ PYBIND11_MODULE(libdistributed_knapsack, m)
 		.def_readonly("variance", &TimeSection::variance)
 		.def_readonly("count", &TimeSection::count);
 	m.def(
-		"get_section", [](const std::string &name) { return TimeSectionRegister::instance().get_section(name); },
+		"get_section", [](const std::string &name) { return PhaseTimes::instance().get_section(name); },
 		py::arg("name"));
-	m.def("get_all_sections", []() { return TimeSectionRegister::instance().get_all_sections(); });
-	py::class_<DAGStats>(m, "DAGStats")
+	m.def("get_all_sections", []() { return PhaseTimes::instance().get_all_sections(); });
+	m.def("get_phases_json", []() { return PhaseTimes::instance().as_json(); });
+	py::class_<DAGLevelViewStats>(m, "DAGStats")
 		.def(py::init<>())
-		.def_readonly("tiles", &DAGStats::tiles)
-		.def_readonly("edges", &DAGStats::edges)
-		.def_readonly("levels", &DAGStats::levels)
-		.def_property_readonly("frontierMean", [](const DAGStats &s) { return ba::mean(s.frontier); })
-		.def_property_readonly("frontierMedian", [](const DAGStats &s) { return ba::median(s.frontier); })
-		.def_property_readonly("frontierMin", [](const DAGStats &s) { return ba::min(s.frontier); })
-		.def_property_readonly("frontierMax", [](const DAGStats &s) { return ba::max(s.frontier); });
-	m.def("get_dag_stats", &get_dag_stats);
+		.def_readonly("tiles", &DAGLevelViewStats::tiles)
+		.def_readonly("edges", &DAGLevelViewStats::edges)
+		.def_readonly("levels", &DAGLevelViewStats::levels)
+		.def_property_readonly("frontierMean", [](const DAGLevelViewStats &s) { return ba::mean(s.frontier); })
+		.def_property_readonly("frontierMedian", [](const DAGLevelViewStats &s) { return ba::median(s.frontier); })
+		.def_property_readonly("frontierMin", [](const DAGLevelViewStats &s) { return ba::min(s.frontier); })
+		.def_property_readonly("frontierMax", [](const DAGLevelViewStats &s) { return ba::max(s.frontier); });
+	m.def("get_dag_stats", []() { return last_dag_view().get_dag_stats(); });
 }

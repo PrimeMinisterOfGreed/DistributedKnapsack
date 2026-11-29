@@ -1,5 +1,5 @@
 #include "Knapsackmpi/knapsackmpi.hpp"
-#include "time.hpp"
+#include "phases.hpp"
 #include <algorithm>
 #include <boost/mpi/collectives.hpp>
 #include <boost/serialization/vector.hpp>
@@ -54,7 +54,7 @@ std::vector<int> compute_local_table(boost::mpi::communicator &comm, const std::
 	row_prefix.reserve(part.end);
 	left_buffer.reserve(part.end);
 
-	START_BLOCK("KnapsackDPMPI::Compute");
+	OpenMPScopedPhaseTimer computePhase("KnapsackDPMPI::Compute");
 #pragma omp parallel
 	for (int i = 1; i <= n; ++i)
 	{
@@ -68,28 +68,24 @@ std::vector<int> compute_local_table(boost::mpi::communicator &comm, const std::
 		const int *prev = prefix.data();
 		int *cur = local_dp.data() + static_cast<std::size_t>(i) * part.cols;
 
-		START_BLOCK("KnapsackDPMPI::ComputeItem");
-		if (tid == 0)
+		// Scope the timers so they stop before the row barrier and the halo
+		// exchange, as the old END_BLOCK calls did.
 		{
-			START_BLOCK("KnapsackDPMPI::ComputeThreadBlock");
-		}
-		for (int c = begin; c < end; ++c)
-		{
-			const int w = part.start + c;
-			int best = prev[w];
-			if (weight <= w)
+			OpenMPScopedPhaseTimer itemPhase("KnapsackDPMPI::ComputeItem");
+			OpenMPScopedPhaseTimer threadBlockPhase("KnapsackDPMPI::ComputeThreadBlock");
+			for (int c = begin; c < end; ++c)
 			{
-				const int include = prev[w - weight] + value;
-				if (include > best)
-					best = include;
+				const int w = part.start + c;
+				int best = prev[w];
+				if (weight <= w)
+				{
+					const int include = prev[w - weight] + value;
+					if (include > best)
+						best = include;
+				}
+				cur[c] = best;
 			}
-			cur[c] = best;
 		}
-		if (tid == 0)
-		{
-			END_BLOCK("KnapsackDPMPI::ComputeThreadBlock");
-		}
-		END_BLOCK("KnapsackDPMPI::ComputeItem");
 #pragma omp barrier
 
 		// Neighbor halo exchange: this row's prefix [0, end) is the left
@@ -110,7 +106,6 @@ std::vector<int> compute_local_table(boost::mpi::communicator &comm, const std::
 			prefix.swap(row_prefix);
 		}
 	}
-	END_BLOCK("KnapsackDPMPI::Compute");
 
 	return local_dp;
 }
@@ -191,6 +186,7 @@ namespace kp::mpi
 std::optional<KnapsackSolution> knapsackdpmpi(boost::mpi::communicator &comm, const std::vector<int> &weights,
 											  const std::vector<int> &values, int capacity)
 {
+	PhaseTimes::instance().clear();
 	const int n = static_cast<int>(weights.size());
 	const int world = comm.size();
 	const int rank = comm.rank();

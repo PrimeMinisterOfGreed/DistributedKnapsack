@@ -57,11 +57,10 @@ colonne), costruisce un DAG `boost::adjacency_list` delle dipendenze tra tile (v
 
 ```cpp
 for (int L = 0; L <= max_level; ++L) {
-    START_BLOCK("KnapsackDPDAG::LevelCompute");
+    OpenMPScopedPhaseTimer levelPhase("KnapsackDPDAG::LevelCompute");
     #pragma omp parallel for
     for (std::size_t t = 0; t < tiles.size(); ++t)
         compute_tile(g, tiles[t], weights, values, item_block, cap_block);
-    END_BLOCK("KnapsackDPDAG::LevelCompute");
 }
 ```
 
@@ -105,8 +104,10 @@ orchestra: `build_graph` → `solve_dag_topo` (default) → `reconstruct_items`.
 ### 2.1. `DAGStats`
 
 Le statistiche della struttura DAG sono raccolte **serialmente** *fuori* da ogni
-regione parallela — necessariamente, perché il timer `START_BLOCK`/`END_BLOCK`
-(in `src/time.hpp`) serializza su un accumulatore di sezione a singolo owner.
+regione parallela. I timer `OpenMPScopedPhaseTimer` (in `src/phases.hpp`)
+registrano solo dal thread 0 quando vengono costruiti dentro una regione
+OpenMP e accumulano i campioni nel record `OpenMPScopedPhase` registrato in
+`PhaseTimes`.
 `knapsackdpdag()` le popola e le espone:
 
 ```cpp
@@ -393,5 +394,6 @@ veloce del DP classico in seriale.
   - `src/Knapsack/knapsackdpdag_impl.hpp` — `NodeData`, `Graph`, `DAGStats`,
     dichiarazioni
   - `src/lib.cpp` — binding pybind di `get_dag_stats` / `DAGStats`
-  - `src/time.hpp` — `START_BLOCK`/`END_BLOCK` (timer serializzato a singolo owner)
+  - `src/phases.hpp` — `ScopedPhaseTimer`/`OpenMPScopedPhaseTimer` (RAII; nelle
+    regioni OpenMP registra solo il thread 0)
   - `distributedknapsack/testengine.py` — stampa di `DAG stats` e dei tempi

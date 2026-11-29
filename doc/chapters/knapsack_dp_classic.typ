@@ -13,7 +13,7 @@ L'algoritmo ha complessità $O(n C)$, dove $n$ è il numero di oggetti e $C$ la 
 
 == Implementazione
 
-La soluzione classica usa Eigen3, con una matrice row-major allocata come unico array contiguo, e mantiene la regione `parallel` aperta all'esterno del ciclo. Ogni esecutore elabora sempre la stessa porzione di riga; la barriera è necessaria perché la riga successiva possa leggere celle scritte da altri esecutori @openmp52.
+La soluzione classica usa Eigen3, con una matrice row-major allocata come unico array contiguo, e mantiene la regione `parallel` aperta all'esterno del ciclo. Ogni esecutore elabora sempre la stessa porzione di riga; la barriera è necessaria perché la riga successiva possa leggere celle scritte da altri esecutori.
 
 #figure(
   caption: "DP classico: implementazione Eigen/OpenMP",
@@ -75,7 +75,7 @@ Sullo stesso seed si valuta la variabilità temporale fra esecuzioni; fra i seed
 
 #figure(
   image("../images/kpdp_speedup_vs_processors.png", width: 100%),
-  caption: [Speedup della fase `compute` dell'implementazione classica per numero di oggetti e capacità.],
+  caption: [Speedup della fase `compute` dell'implementazione classica per numero di oggetti e capacità (modalità `prefault`).],
 ) <fig:kpdp-speedup>
 
 #figure(
@@ -87,20 +87,25 @@ Sullo stesso seed si valuta la variabilità temporale fra esecuzioni; fra i seed
     [50], [$10^7$], [32], [82.1], [53.6], [65%], [22.2], [27%],
     [5000], [$10^6$], [32], [3003], [2785], [93%], [162], [5%],
   ),
-  caption: [Fasi del solver classico su 4 configurazioni (mediana di 3 ripetizioni, `maxWeight=10`).],
+  caption: [Fasi del solver classico su 4 configurazioni nella modalità `full`, una delle modalità di inizializzazione disponibili (mediana di 3 ripetizioni, `maxWeight=10`).],
 ) <tab:kpdp-phases>
 
 Per confrontare le implementazioni si distinguono le seguenti fasi temporizzate dal solver:
 
 - *allocazione*: acquisizione della memoria, quando registrata separatamente;
-- *first touch* (`first_touch`): azzeramento e primo accesso alle strutture della tabella DP;
+- *first touch* (`first_touch`): primo accesso alle pagine della tabella DP; nella modalità `full` include anche l'azzeramento di tutte le righe, mentre `prefault` azzera solo la riga 0 e popola le pagine;
 - *costruzione del grafo* (`graph_build`): creazione di vertici, archi e strutture dati del DAG;
 - *calcolo DP* (`compute`): intervallo temporizzato della fase di calcolo;
 - *deallocazione* (`teardown`): rilascio delle strutture gestite dal solver;
 
 Nell'implementazione classica, `compute` comprende la regione parallela che calcola le righe DP e le barriere necessarie fra una riga e la successiva. Non tutte le fasi sono presenti in ogni implementazione: `graph_build` e la raccolta delle statistiche sono specifiche del solver DAG. Questa distinzione consente di confrontare separatamente la fase di calcolo e il wall time del solver.
 
-La @fig:kpdp-speedup mostra lo speedup di `compute`, mentre i tempi di campagna e i contatori seguenti coprono l'intero solver, incluso `first_touch`. La fase di calcolo scala in modo regolare all'aumentare della taglia, pur restando lontana dallo speedup ideale al crescere dei thread. La regressione del wall time non riguarda quindi `compute`: @tab:kpdp-phases mostra che nei run paralleli `first_touch` non segue la riduzione del calcolo e a 32 thread diventa la componente dominante del wall time, arrivando a superare l'intero run seriale. I timer documentano questa ripartizione, ma non identificano il meccanismo responsabile della regressione di `first_touch`.
+La @fig:kpdp-speedup mostra lo speedup di `compute` con la modalità `prefault`, mentre i tempi di campagna e i contatori seguenti coprono l'intero solver, incluso `first_touch`. La fase di calcolo scala in modo regolare all'aumentare della taglia, pur restando lontana dallo speedup ideale al crescere dei thread. Nella modalità `full`, @tab:kpdp-phases mostra che nei run paralleli `first_touch` non segue la riduzione del calcolo e a 32 thread diventa la componente dominante del wall time, arrivando a superare l'intero run seriale. Il confronto tra le modalità di inizializzazione chiarisce il meccanismo: con `prefault`, a \(n=5000\) e 32 thread, il `first_touch` scende da circa 2.78 s a 0.24 s e il wall da circa 3.00 s a 0.46 s, mentre `compute` resta circa 0.16 s. La @fig:kpdp-first-touch-ab riporta lo speedup corrispondente: a 32 thread `full` e `row0` restano sotto 1, mentre `prefault` arriva a circa 5.3 nello speedup wall e a circa 9.4 in `compute`. La modalità `row0`, che elimina del tutto il pre-touch, sposta invece i page fault in `compute` (circa 2.36 s) e non migliora il wall. Il costo non necessario era quindi l'azzeramento completo della tabella, non il primo accesso alle pagine. I contatori hardware di @tab:kpdp-perf-counters si riferiscono alla modalità `full`; per `prefault` non è stata ripetuta la raccolta `perf`.
+
+#figure(
+  image("../images/kpdp_first_touch_ab.png", width: 100%),
+  caption: [Speedup del wall time in funzione dei thread per le modalità `full`, `prefault` e `row0` (riga superiore) e confronto fra speedup wall e speedup `compute` a 32 thread (riga inferiore).],
+) <fig:kpdp-first-touch-ab>
 
 #figure(
   table(
@@ -118,7 +123,7 @@ A $n=50$ e $C=10^6$, il passaggio da 1 a 32 thread aumenta i cicli di circa 27 v
 
 === Acquisizione dei tempi e dei contatori
 
-Gli script `sbatch` del repository eseguono `kpbench` sotto `perf stat`, variando famiglia di pesi, numero di thread e capacità. Nella campagna con contatori hardware ogni configurazione ha tre ripetizioni; tempi del solver e contatori provengono dalla stessa esecuzione. Il pinning compatto (`OMP_PROC_BIND=close`, `OMP_PLACES=cores`) limita le migrazioni dei thread @openmp52. I contatori restano aggregati sull'intero processo e non rappresentano misure separate per core o per singola fase.
+Gli script `sbatch` del repository eseguono `kpbench` sotto `perf stat`, variando famiglia di pesi, numero di thread e capacità. Nella campagna con contatori hardware ogni configurazione ha tre ripetizioni; tempi del solver e contatori provengono dalla stessa esecuzione. Il pinning compatto (`OMP_PROC_BIND=close`, `OMP_PLACES=cores`) limita le migrazioni dei thread. I contatori restano aggregati sull'intero processo e non rappresentano misure separate per core o per singola fase.
 
 
 
