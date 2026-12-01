@@ -23,6 +23,14 @@ enum class FirstTouchMode
 	Row0,	  //!< Zero row 0 only: page faults are paid inside `compute`.
 };
 
+/// Scheduler used to execute the tile-dependency DAG.
+enum class DagScheduler
+{
+	Levelized,	 //!< Static longest-path levels, one OpenMP parallel-for per level.
+	Scheduled,	 //!< Ready-queue topological scheduler (no per-level barriers).
+	Auto,		 //!< Resolve from KNAPSACK_DAG_PATH; levelized when unset.
+};
+
 KnapsackSolution knapsackdp(const std::vector<int> &weights, const std::vector<int> &values, int capacity,
 							FirstTouchMode first_touch);
 KnapsackSolution knapsackdp(const std::vector<int> &weights, const std::vector<int> &values, int capacity);
@@ -36,6 +44,12 @@ std::optional<KnapsackSolution> knapsackcopa(const std::vector<int> &weights, co
 /// (n + 1) x (capacity + 1) row-major arena (`first_touch` selects how it is
 /// brought into memory, exactly as in knapsackdp); the graph only describes
 /// tile windows into that arena.
+///
+/// `scheduler` selects how the tile graph is executed: `Levelized` runs one
+/// OpenMP parallel-for per longest-path level; `Scheduled` uses the ready-queue
+/// topological scheduler. `Auto` keeps the legacy behaviour of reading
+/// `KNAPSACK_DAG_PATH` (unset/"0" = levelized, any other value = scheduled).
 KnapsackSolution knapsackdpdag(const std::vector<int> &weights, const std::vector<int> &values, int capacity,
 							   int item_block = 10, int cap_block = 0,
-							   FirstTouchMode first_touch = FirstTouchMode::Prefault);
+							   FirstTouchMode first_touch = FirstTouchMode::Prefault,
+							   DagScheduler scheduler = DagScheduler::Auto);

@@ -6,6 +6,8 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
+#include <string>
 
 #ifdef KP_GPU
 #include "knapsackdp.hpp"
@@ -25,6 +27,20 @@ constexpr bool use_mpi = true;
 constexpr bool use_mpi = false;
 #endif
 namespace py = pybind11;
+
+namespace
+{
+DagScheduler parse_dag_scheduler(const std::string &value)
+{
+	if (value == "levelized")
+		return DagScheduler::Levelized;
+	if (value == "scheduled")
+		return DagScheduler::Scheduled;
+	if (value == "auto")
+		return DagScheduler::Auto;
+	throw std::invalid_argument("unknown DAG scheduler '" + value + "' (expected levelized, scheduled or auto)");
+}
+} // namespace
 
 void hello()
 {
@@ -130,10 +146,12 @@ PYBIND11_MODULE(libdistributed_knapsack, m)
 	m.def("knapsackdpmpi", &knapsackdpmpisolver, py::arg("args"));
 	m.def(
 		"knapsackdpdag",
-		[](KnapsackArguments args, int item_block, int cap_block) {
-			return knapsackdpdag(args.weights, args.values, args.capacity, item_block, cap_block);
+		[](KnapsackArguments args, int item_block, int cap_block, const std::string &dag_solver) {
+			return knapsackdpdag(args.weights, args.values, args.capacity, item_block, cap_block,
+								 FirstTouchMode::Prefault, parse_dag_scheduler(dag_solver));
 		},
-		py::arg("args"), py::arg("item_block") = 10, py::arg("cap_block") = 0);
+		py::arg("args"), py::arg("item_block") = 10, py::arg("cap_block") = 0,
+		py::arg("dag_solver") = "auto");
 	m.def("disable_logging", &disable_logging);
 	py::class_<TimeSection>(m, "TimeSection")
 		.def_readonly("min", &TimeSection::min)

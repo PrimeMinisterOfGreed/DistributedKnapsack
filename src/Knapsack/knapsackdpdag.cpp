@@ -16,17 +16,18 @@ namespace
 {
 std::optional<DAGLevelView> g_last_dag_view;
 
-/// Ready-queue scheduler switch: the levelized scheduler runs by default; set
-/// KNAPSACK_DAG_PATH to a non-"0" value to use solve_dag_path.
-bool use_path_scheduler()
+/// Resolves the legacy environment-based selection. An explicit scheduler
+/// (from the CLI or the public API) always wins; `Auto` keeps the old
+/// KNAPSACK_DAG_PATH behaviour (unset/"0" = levelized, any other = scheduled).
+DagScheduler resolve_scheduler(DagScheduler scheduler)
 {
-	static const bool path = []() {
-		const char *env = std::getenv("KNAPSACK_DAG_PATH");
-		if (env == nullptr)
-			return false;
-		return std::strcmp(env, "0") != 0;
-	}();
-	return path;
+	if (scheduler != DagScheduler::Auto)
+		return scheduler;
+
+	const char *env = std::getenv("KNAPSACK_DAG_PATH");
+	if (env == nullptr || std::strcmp(env, "0") == 0)
+		return DagScheduler::Levelized;
+	return DagScheduler::Scheduled;
 }
 } // namespace
 
@@ -186,83 +187,6 @@ DAGLevelView DAG::as_levels()
 	return view;
 }
 
-DAGPathView DAG::get_dependency_chain(GraphTile &tile)
-{
-
-	std::vector<std::reference_wrapper<GraphTile>> result;
-	if (tile.id < 0)
-		return DAGPathView(*this, tile, std::move(result));
-
-	const std::size_t V = boost::num_vertices(g);
-	std::vector<bool> visited(V, false);
-	std::vector<std::size_t> stack;
-	stack.push_back(static_cast<std::size_t>(tile.id));
-	visited[static_cast<std::size_t>(tile.id)] = true;
-
-	while (!stack.empty())
-	{
-		const auto v = stack.back();
-		stack.pop_back();
-
-		for (auto e : boost::make_iterator_range(boost::out_edges(v, g)))
-		{
-			const auto u = static_cast<std::size_t>(boost::target(e, g));
-			if (visited[u])
-				continue;
-
-			visited[u] = true;
-			result.push_back(std::ref(g[u]));
-			stack.push_back(u);
-		}
-	}
-
-	std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) { return a.get().id < b.get().id; });
-	return DAGPathView(*this, tile, std::move(result));
-}
-
-std::vector<std::reference_wrapper<GraphTile>> DAGPathView::longest_path() const
-{
-	if (start.id < 0)
-		return {};
-
-	Graph &g = dag.graph();
-	const std::size_t V = boost::num_vertices(g);
-	std::vector<int> dist(V, -1);
-	std::vector<int> next(V, -1);
-	const auto start_id = static_cast<std::size_t>(start.id);
-	dist[start_id] = 0;
-
-	// Vertices are in topological order, so one forward pass computes the
-	// longest distance from `start` to every reachable tile.
-	for (std::size_t v = 0; v < V; ++v)
-	{
-		if (dist[v] < 0)
-			continue;
-
-		for (auto e : boost::make_iterator_range(boost::out_edges(v, g)))
-		{
-			const auto u = static_cast<std::size_t>(boost::target(e, g));
-			if (dist[u] < dist[v] + 1)
-			{
-				dist[u] = dist[v] + 1;
-				next[u] = static_cast<int>(v);
-			}
-		}
-	}
-
-	std::size_t end = start_id;
-	for (std::size_t v = 0; v < V; ++v)
-		if (dist[v] > dist[end])
-			end = v;
-
-	std::vector<std::reference_wrapper<GraphTile>> path;
-	for (int v = static_cast<int>(end); v >= 0; v = next[static_cast<std::size_t>(v)])
-		path.push_back(std::ref(g[static_cast<std::size_t>(v)]));
-
-	std::reverse(path.begin(), path.end());
-	return path;
-}
-
 bool GraphTile::compute(const DAG &dag)
 {
 	bool claimed = false;
@@ -333,8 +257,10 @@ KnapsackSolution solve_dag(DAG &dag)
 }
 
 KnapsackSolution knapsackdpdag(const std::vector<int> &weights, const std::vector<int> &values, int capacity,
-							   int item_block, int cap_block, FirstTouchMode first_touch)
+							   int item_block, int cap_block, FirstTouchMode first_touch,
+							   DagScheduler scheduler)
 {
+	const DagScheduler effective_scheduler = resolve_scheduler(scheduler);
 	const int n = static_cast<int>(weights.size());
 	if (cap_block == 0)
 		cap_block = std::max(1, (capacity + 1) / 10);
@@ -361,7 +287,7 @@ KnapsackSolution knapsackdpdag(const std::vector<int> &weights, const std::vecto
 	{
 		ScopedPhaseTimer phase("compute");
 		OpenMPScopedPhaseTimer solvePhase("Dag Solve");
-		solution = use_path_scheduler() ? solve_dag_path(*dag) : solve_dag(*dag);
+		solution = effective_scheduler == DagScheduler::Scheduled ? solve_dag_path(*dag) : solve_dag(*dag);
 	}
 
 	// DAG statistics: compute levels serially (outside any parallel region)

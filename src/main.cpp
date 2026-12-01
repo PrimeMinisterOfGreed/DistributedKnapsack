@@ -91,6 +91,16 @@ std::optional<FirstTouchMode> parse_first_touch(const std::string &value)
 	return std::nullopt;
 }
 
+/// Maps the --dag-solver CLI value to the DAG scheduler enum.
+std::optional<DagScheduler> parse_dag_solver(const std::string &value)
+{
+	if (value == "levelized")
+		return DagScheduler::Levelized;
+	if (value == "scheduled")
+		return DagScheduler::Scheduled;
+	return std::nullopt;
+}
+
 std::string trim(const std::string &s)
 {
 	const auto begin = s.find_first_not_of(" \t\r\n");
@@ -137,8 +147,8 @@ int main(int argc, char **argv)
 	argparse::ArgumentParser program("kpbench");
 	program.add_description("Standalone knapsack benchmark (pure C++, perf-friendly).");
 	program.add_argument("--test")
-		.default_value(std::string("all"))
-		.help("Test to run: knapsackdp, knapsackdpdag, knapsackdp_gpu");
+		.default_value(std::string("knapsackdp"))
+		.help("Test to run: knapsackdp, knapsackdpdag, knapsackdp_gpu (default: knapsackdp)");
 	program.add_argument("--seed").scan<'i', int>().default_value(42).help("Random seed");
 	program.add_argument("--numItems").scan<'i', int>().default_value(30).help("Number of items");
 	program.add_argument("--numThreads").scan<'i', int>().default_value(1).help("Number of threads");
@@ -146,6 +156,9 @@ int main(int argc, char **argv)
 	program.add_argument("--first-touch")
 		.default_value(std::string("prefault"))
 		.help("knapsackdp/knapsackdpdag DP-table initialization: full, prefault, row0 (default: prefault)");
+	program.add_argument("--dag-solver")
+		.default_value(std::string("levelized"))
+		.help("knapsackdpdag scheduler: levelized, scheduled (default: levelized)");
 	program.add_argument("--minWeight").scan<'i', int>().default_value(1).help("Minimum weight");
 	program.add_argument("--maxWeight").scan<'i', int>().default_value(50).help("Maximum weight");
 	program.add_argument("--minValue").scan<'i', int>().default_value(1).help("Minimum value");
@@ -189,6 +202,15 @@ int main(int argc, char **argv)
 	{
 		fmt::print(stderr, "Error: unknown --first-touch value '{}'. Allowed values: full, prefault, row0\n",
 				   firstTouchArg);
+		return 1;
+	}
+
+	const std::string dagSolverArg = program.get<std::string>("--dag-solver");
+	const std::optional<DagScheduler> dagSolver = parse_dag_solver(dagSolverArg);
+	if (!dagSolver)
+	{
+		fmt::print(stderr, "Error: unknown --dag-solver value '{}'. Allowed values: levelized, scheduled\n",
+				   dagSolverArg);
 		return 1;
 	}
 
@@ -239,7 +261,7 @@ int main(int argc, char **argv)
 	}
 	else if (test == "knapsackdpdag")
 	{
-		solution = knapsackdpdag(weights, values, capacity, itemBlock, capBlock, *firstTouchMode);
+		solution = knapsackdpdag(weights, values, capacity, itemBlock, capBlock, *firstTouchMode, *dagSolver);
 	}
 	else // knapsackdp_gpu
 	{
@@ -260,6 +282,8 @@ int main(int argc, char **argv)
 	// same selectable first-touch strategy; record it for either one.
 	if (test == "knapsackdp" || test == "knapsackdpdag")
 		fmt::print(" | first_touch_mode={}", firstTouchArg);
+	if (test == "knapsackdpdag")
+		fmt::print(" | dag_solver={}", dagSolverArg);
 	fmt::print("\n");
 
 	// Wall-clock phases recorded by the solver (coarse phases and the
@@ -319,7 +343,8 @@ int main(int argc, char **argv)
 		numItems, minWeight, maxWeight, seed, timeSections, phasesJson);
 
 	if (test == "knapsackdpdag")
-		fmt::format_to(std::back_inserter(entry), ", \"item_block\": {}, \"cap_block\": {}", itemBlock, capBlock);
+		fmt::format_to(std::back_inserter(entry), ", \"item_block\": {}, \"cap_block\": {}, \"dag_solver\": \"{}\"",
+					   itemBlock, capBlock, dagSolverArg);
 
 	if (test == "knapsackdpdag" && dagStats && dagStats->levels > 0)
 		fmt::format_to(std::back_inserter(entry),

@@ -236,6 +236,28 @@ TEST(KnapsackDPDAG, PublicInterfaceMatchesClassicOnRandomInstances)
 	}
 }
 
+// The public API must expose both DAG schedulers and produce the same optimal
+// solution regardless of the selected execution strategy.
+TEST(KnapsackDPDAG, PublicInterfaceSupportsBothSchedulers)
+{
+	const std::vector<int> weights{3, 4, 5, 8, 9, 2, 0, 7, 1, 6};
+	const std::vector<int> values{4, 5, 8, 9, 10, 3, 7, 2, 6, 1};
+	constexpr int capacity = 23;
+	const auto classic = knapsackdp(weights, values, capacity);
+
+	for (const auto scheduler : {DagScheduler::Levelized, DagScheduler::Scheduled})
+	{
+		for (int threads : {1, 2, 4})
+		{
+			ScopedOmpThreads guard(threads);
+			const auto dag = knapsackdpdag(weights, values, capacity, 3, 5, FirstTouchMode::Prefault, scheduler);
+			EXPECT_EQ(dag.totalValue, classic.totalValue) << "threads=" << threads;
+			EXPECT_EQ(dag.totalWeight, classic.totalWeight) << "threads=" << threads;
+			EXPECT_EQ(dag.items, classic.items) << "threads=" << threads;
+		}
+	}
+}
+
 // Verifies the embedded tile geometry and that the DAG edges are exactly the
 // union of the expected immediate predecessors of every local item.
 TEST(KnapsackDPDAG, GraphTileGeometryAndEdges)
@@ -425,148 +447,6 @@ TEST(KnapsackDPDAG, ConcurrentComputeClaimsTileOnce)
 			EXPECT_EQ(dp(i, w), reference[static_cast<std::size_t>(i)][static_cast<std::size_t>(w)])
 				<< "i=" << i << " w=" << w;
 		}
-	}
-}
-
-// The dependency chain contains every transitive successor exactly once.
-TEST(KnapsackDPDAG, DependencyChainReturnsAllSuccessors)
-{
-	const std::vector<int> weights{1, 1};
-	const std::vector<int> values{1, 1};
-	constexpr int capacity = 1;
-
-	DpTable dp;
-	auto dag = build_graph(weights, values, dp, capacity, 1, 1);
-
-	const auto ids_of = [](const auto &tiles) {
-		std::vector<int> ids;
-		for (const auto &tile : tiles)
-			ids.push_back(tile.get().id);
-		return ids;
-	};
-
-	const DAGPathView start_view = dag.get_dependency_chain(dag.get_tile(0, 0));
-	EXPECT_EQ(ids_of(start_view.tiles), (std::vector<int>{2, 3}));
-	EXPECT_EQ(ids_of(start_view.longest_path()), (std::vector<int>{0, 2}));
-
-	const DAGPathView upper_view = dag.get_dependency_chain(dag.get_tile(0, 1));
-	EXPECT_EQ(ids_of(upper_view.tiles), (std::vector<int>{3}));
-	EXPECT_EQ(ids_of(upper_view.longest_path()), (std::vector<int>{1, 3}));
-
-	const DAGPathView leaf_view = dag.get_dependency_chain(dag.get_tile(1, 0));
-	EXPECT_TRUE(leaf_view.tiles.empty());
-	EXPECT_EQ(ids_of(leaf_view.longest_path()), (std::vector<int>{2}));
-
-	GraphTile invalid;
-	const DAGPathView invalid_view = dag.get_dependency_chain(invalid);
-	EXPECT_TRUE(invalid_view.tiles.empty());
-	EXPECT_TRUE(invalid_view.longest_path().empty());
-}
-
-// A root is a tile with no predecessor (in-degree 0). Because roots have no
-// incoming edges, no dependency chain rooted at another tile can contain them,
-// so get_dependency_chain + longest_path yields root-distinct paths whenever
-// more than one root exists.
-TEST(KnapsackDPDAG, RootPathsAreRootDistinct)
-{
-	const auto ids_of = [](const auto &tiles) {
-		std::vector<int> ids;
-		for (const auto &tile : tiles)
-			ids.push_back(tile.get().id);
-		return ids;
-	};
-
-	// Zero weights remove every same-row left dependency, so the whole b=0 row
-	// consists of roots while b>0 tiles still depend on the row above.
-	{
-		const std::vector<int> weights{0, 0, 0, 0};
-		const std::vector<int> values{1, 2, 3, 4};
-		constexpr int capacity = 5;
-		constexpr int item_block = 2;
-		constexpr int cap_block = 2;
-
-		DpTable dp;
-		auto dag = build_graph(weights, values, dp, capacity, item_block, cap_block);
-		auto &g = dag.graph();
-
-		std::vector<std::size_t> roots;
-		for (std::size_t v = 0; v < boost::num_vertices(g); ++v)
-			if (boost::in_degree(v, g) == 0)
-				roots.push_back(v);
-
-		ASSERT_GT(roots.size(), 1u) << "the zero-weight instance must expose several roots";
-
-		std::vector<std::vector<int>> paths;
-		for (const std::size_t root : roots)
-		{
-			EXPECT_EQ(boost::in_degree(root, g), 0u);
-
-			const DAGPathView view = dag.get_dependency_chain(g[root]);
-			const auto path = view.longest_path();
-			ASSERT_FALSE(path.empty());
-			EXPECT_EQ(path.front().get().id, static_cast<int>(root));
-
-			// Neither the chain nor the path contains another root.
-			const auto chain_ids = ids_of(view.tiles);
-			const auto path_ids = ids_of(path);
-			for (const std::size_t other : roots)
-			{
-				if (other == root)
-					continue;
-				EXPECT_EQ(std::count(chain_ids.begin(), chain_ids.end(), static_cast<int>(other)), 0);
-				EXPECT_EQ(std::count(path_ids.begin(), path_ids.end(), static_cast<int>(other)), 0);
-			}
-
-			// Consecutive path tiles are connected by a real dependency edge.
-			for (std::size_t k = 1; k < path.size(); ++k)
-				EXPECT_TRUE(boost::edge(static_cast<std::size_t>(path[k - 1].get().id),
-										static_cast<std::size_t>(path[k].get().id), g)
-								.second);
-
-			paths.push_back(path_ids);
-		}
-
-		// Every root appears in exactly one path: its own.
-		for (std::size_t i = 0; i < roots.size(); ++i)
-			for (std::size_t j = 0; j < paths.size(); ++j)
-				EXPECT_EQ(std::count(paths[j].begin(), paths[j].end(), static_cast<int>(roots[i])) > 0, i == j);
-	}
-
-	// Positive weights and more than one local item: the top-left tile is the
-	// only root, so distinct-root paths cannot be generated here.
-	{
-		const std::vector<int> weights{1, 2, 3, 4};
-		const std::vector<int> values{1, 6, 10, 16};
-		constexpr int capacity = 7;
-
-		DpTable dp;
-		auto dag = build_graph(weights, values, dp, capacity, 4, 3);
-		auto &g = dag.graph();
-
-		std::vector<std::size_t> roots;
-		for (std::size_t v = 0; v < boost::num_vertices(g); ++v)
-			if (boost::in_degree(v, g) == 0)
-				roots.push_back(v);
-
-		ASSERT_EQ(roots.size(), 1u);
-		EXPECT_EQ(roots.front(), 0u);
-		EXPECT_FALSE(dag.get_dependency_chain(g[roots.front()]).tiles.empty());
-	}
-
-	// Configuration C geometry: positive weights and many local items make the
-	// top-left tile the only root, so root-distinct paths do not exist there.
-	{
-		const std::vector<int> weights(20000, 1);
-		const std::vector<int> values(20000, 1);
-
-		DpTable dp;
-		auto dag = build_graph(weights, values, dp, 20000, 200, 2000);
-		auto &g = dag.graph();
-
-		std::size_t roots = 0;
-		for (std::size_t v = 0; v < boost::num_vertices(g); ++v)
-			roots += boost::in_degree(v, g) == 0 ? 1 : 0;
-		EXPECT_EQ(roots, 1u);
 	}
 }
 

@@ -80,14 +80,15 @@ class BenchmarkKnapsackCOPASerial(BenchmarkTest):
 
 
 class BenchmarkKnapsackDPDAG(BenchmarkTest):
-    def __init__(self, item_block: int = 10, cap_block: int = 0) -> None:
+    def __init__(self, item_block: int = 10, cap_block: int = 0, dag_solver: str = "levelized") -> None:
         super().__init__()
         self.item_block = item_block
         self.cap_block = cap_block
+        self.dag_solver = dag_solver
         self.is_dag_test = True
 
     def onExecute(self) -> KnapsackSolution:
-        return knapsackdpdag(self.args, self.item_block, self.cap_block)
+        return knapsackdpdag(self.args, self.item_block, self.cap_block, self.dag_solver)
 
 
 class BenchmarkKnapsackDPMPI(BenchmarkTest):
@@ -153,6 +154,7 @@ class TestRegister:
         if test.is_dag_test:
             entry['item_block'] = getattr(test, 'item_block', None)
             entry['cap_block'] = getattr(test, 'cap_block', None)
+            entry['dag_solver'] = getattr(test, 'dag_solver', None)
 
         if test.is_dag_test and stats.levels > 0:
             entry['frontier_distribution'] = {

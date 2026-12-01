@@ -108,23 +108,6 @@ struct DAGLevelView
 	KnapsackSolution compute() const;
 };
 
-/** @brief The transitive dependency successors of one tile. */
-struct DAGPathView
-{
-	using Vertices = std::vector<std::reference_wrapper<GraphTile>>;
-	DAG &dag;
-	GraphTile &start;
-	Vertices tiles;
-
-	DAGPathView(DAG &dag, GraphTile &start, std::vector<std::reference_wrapper<GraphTile>> tiles)
-		: dag(dag), start(start), tiles(std::move(tiles))
-	{
-	}
-
-	/// Longest path starting at `start`, measured in tiles.
-	Vertices longest_path() const;
-};
-
 /** @brief Builds the tile graph in row-major vertex order. */
 struct DAG
 {
@@ -191,9 +174,6 @@ struct DAG
 	/// Longest-path levels of the graph, as one bucket of tile references per
 	/// level, together with the graph statistics they imply.
 	DAGLevelView as_levels();
-
-	/// All transitive successors of `tile`, excluding the tile itself.
-	DAGPathView get_dependency_chain(GraphTile &tile);
 
 	Graph release_graph()
 	{

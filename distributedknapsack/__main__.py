@@ -41,6 +41,8 @@ if __name__ == "__main__":
                         help="Output JSON file for results (default: results.json)")
     parser.add_argument("--itemBlock", type=int, default=10, help="Item block size for knapsackdpdag (default: 10)")
     parser.add_argument("--capBlock", type=int, default=0, help="Capacity block size for knapsackdpdag (default: 0)")
+    parser.add_argument("--dag-solver", choices=["levelized", "scheduled"], default="levelized",
+                        help="DAG scheduler for knapsackdpdag (default: levelized)")
     
     args = parser.parse_args()
     os.environ["OMP_NUM_THREADS"] = str(args.numThreads)
@@ -56,7 +58,7 @@ if __name__ == "__main__":
     register.register("knapsackdp", BenchmarkKnapsackDP())
     register.register("knapsackcopa", BenchmarkKnapsackCOPA())
     register.register("knapsackcopa_serial", BenchmarkKnapsackCOPASerial())
-    register.register("knapsackdpdag", BenchmarkKnapsackDPDAG(args.itemBlock, args.capBlock))
+    register.register("knapsackdpdag", BenchmarkKnapsackDPDAG(args.itemBlock, args.capBlock, args.dag_solver))
     register.register("knapsackdp_mpi", BenchmarkKnapsackDPMPI())
     register.register("knapsackdp_gpu", BenchmarkKnapsackDPGPU())
     
