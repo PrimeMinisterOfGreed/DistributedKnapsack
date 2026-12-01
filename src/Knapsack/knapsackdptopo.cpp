@@ -3,6 +3,7 @@
 #include <atomic>
 #include <boost/lockfree/queue.hpp>
 #include <cstddef>
+#include <omp.h>
 #include <thread>
 #include <vector>
 
@@ -10,79 +11,73 @@ namespace
 {
 /// Shared state of the ready-queue DAG scheduler.
 ///
-/// `explorer` seeds the sources, `worker` (one call per OpenMP thread) claims
-/// ready tiles and releases their successors. The ready queue is a lock-free
-/// MPMC queue; every tile is pushed exactly once.
+/// Workers first seed their share of the source tiles, then claim ready tiles
+/// and release their successors. The ready queue is a lock-free MPMC queue;
+/// `visited` guarantees every tile is pushed exactly once.
 struct PathScheduler
 {
 	DAG &dag;
 	Graph &g;
-	std::vector<std::atomic<int>> indeg;
-	boost::lockfree::queue<int> ready;
-	std::atomic<int> remaining;
+	// in-degree are incoming edges in the graph, so they are the predecessor
+	std::vector<std::atomic<std::size_t>> indeg;
+	std::vector<std::atomic<bool>> visited;
+	boost::lockfree::queue<std::size_t> ready;
+	std::atomic<std::size_t> remaining;
 
 	explicit PathScheduler(DAG &dag)
-		: dag(dag), g(dag.graph()), indeg(boost::num_vertices(g)),
-		  ready(static_cast<std::size_t>(boost::num_vertices(g))), // variable-sized queue
-		  remaining(static_cast<int>(boost::num_vertices(g)))
+		: dag(dag), g(dag.graph()), indeg(boost::num_vertices(g)), visited(boost::num_vertices(g)),
+		  ready(boost::num_vertices(g)), // variable-sized queue
+		  remaining(boost::num_vertices(g))
 	{
 		for (std::size_t v = 0; v < indeg.size(); ++v)
-			indeg[v].store(static_cast<int>(boost::in_degree(v, g)), std::memory_order_relaxed);
+		{
+			indeg[v].store(boost::in_degree(v, g), std::memory_order_relaxed);
+			visited[v].store(false, std::memory_order_relaxed);
+		}
 	}
 
-	void push(int v)
+	bool try_push(std::size_t v)
 	{
+		if (visited[v].exchange(true, std::memory_order_acq_rel))
+			return false; // already queued
 		ready.push(v); // unbounded queue: always succeeds
+		return true;
 	}
 
-	int pop()
+	bool pop(std::size_t &v)
 	{
-		int v = -1;
-		if (!ready.pop(v))
-			return -1; // queue empty for now
-		return v;
+		return ready.pop(v); // false when the queue is empty for now
 	}
 };
 
-/// Main thread: seed the source tiles into the ready queue.
-///
-/// Vertices are created in row-major tile order and every edge points from a
-/// lower to a higher descriptor, so scanning the descriptors is already a
-/// topological order: no explicit sort is needed.
-void explorer(PathScheduler &scheduler)
-{
-	const std::size_t V = scheduler.indeg.size();
-	for (std::size_t v = 0; v < V; ++v)
-		if (scheduler.indeg[v].load(std::memory_order_relaxed) == 0)
-			scheduler.push(static_cast<int>(v));
-}
-
-/// Worker thread: claim ready tiles, compute them and release their successors.
-void worker(PathScheduler &scheduler)
+/// Worker thread: seeds its share of the source tiles, then claims ready tiles,
+/// computes them and releases their successors.
+void worker(PathScheduler &scheduler, std::size_t begin, std::size_t end)
 {
 	DAG &dag = scheduler.dag;
 	Graph &g = scheduler.g;
 
-	while (true)
-	{
-		if (scheduler.remaining.load(std::memory_order_acquire) == 0)
-			break; // every tile computed
+	for (std::size_t v = begin; v < end; ++v)
+		if (scheduler.indeg[v].load(std::memory_order_relaxed) == 0)
+			scheduler.try_push(v);
 
-		const int v = scheduler.pop();
-		if (v < 0)
+	while (scheduler.remaining.load(std::memory_order_acquire) > 0)
+	{
+		std::size_t v = 0;
+		if (!scheduler.pop(v))
 		{
 			std::this_thread::yield(); // queue temporarily empty
 			continue;
 		}
 
-		g[static_cast<std::size_t>(v)].compute(dag);
+		g[v].compute(dag);
 
-		for (auto e : boost::make_iterator_range(boost::out_edges(static_cast<Graph::vertex_descriptor>(v), g)))
+		for (auto e : boost::make_iterator_range(boost::out_edges(v, g)))
 		{
-			const int u = static_cast<int>(boost::target(e, g));
+			const auto u = boost::target(e, g);
 			// The worker that drops the count to zero pushes the tile.
 			if (scheduler.indeg[u].fetch_sub(1, std::memory_order_acq_rel) == 1)
-				scheduler.push(u);
+				scheduler.try_push(u);
 		}
 
 		scheduler.remaining.fetch_sub(1, std::memory_order_acq_rel);
@@ -96,13 +91,20 @@ KnapsackSolution solve_dag_path(DAG &dag)
 		return reconstruct_solution(dag);
 
 	PathScheduler scheduler(dag);
-	explorer(scheduler);
+	const std::size_t V = scheduler.indeg.size();
 
+	OpenMPScopedPhaseTimer solvePhase("Dag Path Solve");
+	const int threads = omp_get_max_threads();
+	std::vector<std::thread> workers;
+	workers.reserve(static_cast<std::size_t>(threads));
+	for (int i = 0; i < threads; ++i)
 	{
-		OpenMPScopedPhaseTimer solvePhase("Dag Path Solve");
-#pragma omp parallel
-		worker(scheduler);
+		const std::size_t begin = V * static_cast<std::size_t>(i) / static_cast<std::size_t>(threads);
+		const std::size_t end = V * static_cast<std::size_t>(i + 1) / static_cast<std::size_t>(threads);
+		workers.emplace_back([&scheduler, begin, end] { worker(scheduler, begin, end); });
 	}
+	for (auto &wk : workers)
+		wk.join();
 
 	return reconstruct_solution(dag);
 }
