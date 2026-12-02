@@ -44,12 +44,10 @@ struct PathScheduler
 	}
 };
 
-/// Main thread: seed the source tiles into the ready queue.
-///
 /// Vertices are created in row-major tile order and every edge points from a
 /// lower to a higher descriptor, so scanning the descriptors is already a
 /// topological order: no explicit sort is needed.
-void explorer(PathScheduler &scheduler)
+void seed_sources(PathScheduler &scheduler)
 {
 	const std::size_t V = scheduler.indeg.size();
 	for (std::size_t v = 0; v < V; ++v)
@@ -96,7 +94,7 @@ KnapsackSolution solve_dag_path(DAG &dag)
 		return reconstruct_solution(dag);
 
 	PathScheduler scheduler(dag);
-	explorer(scheduler);
+	seed_sources(scheduler);
 
 	{
 		OpenMPScopedPhaseTimer solvePhase("Dag Path Solve");
