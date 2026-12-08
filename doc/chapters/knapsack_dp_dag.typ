@@ -8,134 +8,358 @@ Un modello alternativo rappresenta la DP con un DAG. Dalla ricorrenza $"Dp"_i(w)
 
 Per aumentare la granularità si raggruppano righe e capacità in tile. Dati due tile distinti $A$ e $B$, si aggiunge $A arrow B$ se $"Pred"(B) inter A eq.not emptyset$, con $"Pred"(B)=union_(x in B) "Pred"(x)$. Il livello è una proprietà statica del vertice: $L(v)=0$ se non ha predecessori e $L(v)=1+max_(p in "Pred"(v))L(p)$ altrimenti. Nell'implementazione, i tile dello stesso livello formano una frontiera di esecuzione e possono essere calcolati in parallelo.
 
-La rappresentazione delle dipendenze dello 0/1 Knapsack mediante DAG è discussa anche nel framework DPX10, che opera a granularità di cella schedulando dinamicamente le celle durante l'esecuzione; l'implementazione qui presentata adotta invece tile bidimensionali e una schedulazione OpenMP basata su livelli statici @dpx10.
+La rappresentazione delle dipendenze dello 0/1 Knapsack mediante DAG è discussa anche nel framework DPX10, che opera a granularità di cella schedulando dinamicamente le celle durante l'esecuzione; l'implementazione qui presentata adotta invece tile bidimensionali @dpx10.
 
+=== Generazione del grafo
 
-#KpDpDag
-
-L'algoritmo costruisce il grafo, assegna i livelli ed esegue in sequenza le frontiere corrispondenti. I vertici si suppongono in ordine topologico; nella costruzione seguente questa proprietà discende dall'inserimento row-major.
-
+La generazione del grafo comporta sostanzialmente la formalizzazione del modello precedente:
 
 #GenerateDAG
 
-Per il caso skip si legge $"DP"[i-1][w]$; il caso take legge $"DP"[i-1][w-w_i]$ quando l'indice è valido. Per un tile sull'intervallo $[c,c+g)$, le capacità lette dal caso take sono quindi $[c-w_i,c+g-w_i)$, troncate a $[0,C]$; gli intervalli vuoti non generano archi. `AddEdgesFromDependencyRanges` collega ogni tile predecessore che interseca questi intervalli, oltre al tile superiore del caso skip. Poiché i predecessori si trovano sopra oppure a sinistra, hanno descrittore row-major inferiore: non serve un ordinamento topologico esplicito.
+Questa procedura divide la tabella in $n_b dot n_q$ blocchi diversi (dato da item_block e cap_block), ognuno con indice riga *b* e indice colonna *q*. Per ogni $b,q$ si procede a creare una struttura $"GraphTile"$ allocata sul grafo in posizione $(b,q)$. Successivamente `AddOverlappingBlocks` calcola a ritroso gli intervalli di destinazione delle dipendenze, che sarà un blocco a sinistra nella DP se $b>0$ oppure un blocco della riga precedente a meno di non essere il blocco radice: cioè quello in alto a sinistra della tabella.
+Ogni blocco avrà tante dipendenze quanti sono gli item raggruppati in essi, per cui è possibile che si generino delle dipendenze duplicate, per questo motivo per ogni blocco i predecessori vengono ordinati e prese solo le istanze uniche; quest' ultimo passaggio non è strettamente necessario, ma consigliato, perchè a seconda dell'implementazione del grafo potrebbero essere possibili archi duplicati e non sono necessari in questa procedura. Aspetto importante di questa procedura è che la costruzione avviene in ordine topologico, per cui vengono inseriti prima i nodi sorgenti e poi i relativi successori, condizione che verrà usata nelle sezioni successive che impongono un certo ordine a questi tile.
 
-#AssignLevels
+#AddOverlappingBlocks
 
-L'assegnamento dei livelli applica la ricorrenza definita sopra, sfruttando il fatto che ogni predecessore è già stato visitato.
+A questo punto ogni tile è stato inserito nel suo vertice corrispondente, per calcolare singolarmente un tile si può usare questa procedura
 
 #ComputeTile
 
-#ComputeTileSubroutines
+Che semplicemente applica la ricorrenza sulla tabella usando le informazioni dentro alla struttura dati tile, che sarà una GraphTile. Ora si sono definiti: come costruire i vertici del grafo; come costruire le dipendenze e quindi i vertici e come calcolare per ogni tile la ricorrenza. Il pezzo che manca è l'ordine di esecuzione ed è il cuore sperimentale delle prossime due sezioni.
+=== Level View DAG
 
-I tile $(b,q)$ e le capacità $w=0 dots C$ usano indici da zero, gli oggetti $i=1 dots n$ da uno. `compute_tile` non materializza un blocco per tile: `TileRef` indica la prima riga e colonna globali, lo stride e le dimensioni del tile. Per ogni oggetto locale, la riga precedente è già completa nell'arena; la routine copia il prefisso in cui l'oggetto non entra e applica il caso take leggendo la stessa riga globale. La riga letta è unica e le tile a sinistra hanno già scritto le colonne necessarie grazie agli archi same-row.
+Questo metodo ordina i tile del grafo in livelli, ogni livello è una frontiera di esecuzione parallelizzabile del grafo e come nel caso classico i livelli vengono iterati da thread paralleli che si fermano fino a che tutti non hanno completato il calcolo sul livello.
 
+#KpDpDag<algo:DPDAG>
+
+L'algoritmo presentato usa le procedure precedenti per costruire il grafo e assegnare i livelli ad ogni tile. La procedura `InitializeArena` è la stessa del caso DP e prende con se tutti gli aspetti, incluso il metodo `first_touch` discusso nella sezione sulla memoria.
+
+
+Per assegnare i livelli si può procedere come segue
+#AssignLevels
+
+Si itera su ogni vertice e gli si assegna il livello prendendo il massimo tra il livello corrente del vertice e quello di tutti i predecessori + 1. Qui entra in gioco la proprietà di ordinamento garantita dal grafo: grazie al fatto che i vertici sono in ordine topologico la visita per vertice avverrà senz'altro in quell'ordine e quindi l'assegnamento dei livelli avverrà dai sorgenti ai successori. A questo punto si potrà procedere al calcolo parallelo come indicato nella riga 9 di @algo:DPDAG
+
+=== Scheduled Path DAG
+Invece di una vista statica come nel caso a livelli si può adottare un modello a scheduling dinamico.
+#KpDpScheduledDag
+Per ogni vertice si tiene un contatore con i predecessori completati `indeg[v]`, se questo contatore è 0 allora il vertice non ha predecessori ed è una sorgente e viene messo immediatamente nella coda di ready, per questo algoritmo ci si aspetta che solo il tile in alto a sinistra sia una sorgente mentre tutti gli altri sono successori di qualche vertice. Successivamente, in parallelo, ogni worker estrae un nodo dalla coda di ready, lo processa e aggiunge tutti i suoi successori alla coda di ready e così via finchè i vertici nel grafo non sono stati tutti processati.
 == Implementazione
 
-I tile sono vertici di un `boost::adjacency_list` bidirezionale. `NodeData` descrive il tile tramite un `TileRef` verso l'arena DP. I parametri `item_block` e `cap_block` definiscono una griglia di $n_b = ceil(n\/"item"_b)$ per $n_q = ceil((C+1)\/"cap"_b)$ tile, con descrittore row-major $b dot n_q + q$. L'arena è una matrice Eigen row-major `(n+1) x (C+1)`; `dep_ranges` memorizza gli intervalli usati per costruire gli archi.
+La struttura della tabella è la medesima del capitolo classico, per cui non verrà ridiscussa. Meritano  invece attenzione l'implementazione del grafo, della visione per livelli e dello scheduler.
+
+=== Il Grafo
+Il grafo è un wrapper di una adjacency-list bidirezionale di boost, algoritmicamente sarebbe sufficiente avere una sola direzione; tuttavia usare una lista bidirezionale accelera un pò il computo perchè si possono osservare direttamente gli archi entranti in un certo vertice, cosa che verrà comoda durante la discussione dell'implementazione dello scheduler.
 
 #figure(
-  caption: "Implementazione DAG: strutture dati del grafo",
+  caption: "Implementazione DAG: dichiarazione della classe `DAG`",
   kind: "listing",
+  supplement: [Listato],
   sourcecode[
     ```cpp
-    using DpTable = Eigen::Matrix<int, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    using Graph = boost::adjacency_list<
+        boost::vecS, boost::vecS, boost::bidirectionalS,
+        boost::property<boost::vertex_index_t, int, GraphTile>>;
 
-    struct TileRef
+    struct DAG
     {
-        int row_begin; // prima riga DP scritta dal tile
-        int col_begin; // prima colonna di capacità del tile
-        int stride;    // capacità + 1
-        int rows;      // item locali
-        int width;     // colonne di capacità
-    };
+      private:
+        int item_block = 0, cap_block = 0, capacity = 0, n = 0, nb = 0, nq = 0;
+        std::span<const int> weights;
+        std::span<const int> values;
+        DpTable &dp;
+        Graph g;
 
-    struct NodeData
-    {
-        int b, q;          // coordinate del tile nella griglia
-        int level;         // livello usato per formare la frontiera di esecuzione
-        int lo, hi;        // intervallo di capacità posseduto
-        TileRef tile;      // riferimento all'arena DP
-        std::vector<std::pair<int, int>> dep_ranges; // dipendenza per item locale
-    };
+        void add_overlapping_blocks(const GraphTile &tile, std::size_t item,
+                                    std::vector<int> &preds) const;
 
-    using Graph = boost::adjacency_list<boost::vecS, boost::vecS, boost::bidirectionalS,
-        boost::property<boost::vertex_index_t, int, NodeData>>;
+      public:
+        DAG(std::span<const int> weights, std::span<const int> values, DpTable &dp,
+            int capacity, int item_block, int cap_block);
+
+        DAG &generate_vertexes();
+        DAG &find_dependencies();
+
+        GraphTile &get_tile(int b, int q);
+        const GraphTile &get_tile(int b, int q) const;
+
+        DpTable &dp_table() const;
+        int capacity_value() const;
+        std::span<const int> weights_view() const;
+        std::span<const int> values_view() const;
+
+        Graph &graph();
+        const Graph &graph() const;
+
+        DAGLevelView as_levels();
+        Graph release_graph();
+    };
     ```
   ],
 )
 
-
-
-Nell'implementazione, `compute_levels` esegue un solo passaggio sui vertici e `solve_dag` raggruppa i tile per livello, eseguendo i livelli in sequenza e parallelizzando ciascuna frontiera.
+Dentro al grafo, un tile è descritto come
 
 #figure(
-  caption: "Implementazione DAG: esecuzione per livelli",
+  caption: "Implementazione DAG: dichiarazione della classe `GraphTile`",
   kind: "listing",
+  supplement: [Listato],
   sourcecode[
     ```cpp
-    compute_levels(g); 
-    int max_level = 0;
-    for (int b = 0; b < nb; ++b)
-        for (int q = 0; q < nq; ++q)
-            max_level = std::max(max_level, g[b * nq + q].level);
-
-    std::vector<std::vector<int>> by_level(max_level + 1);
-    for (int b = 0; b < nb; ++b)
-        for (int q = 0; q < nq; ++q)
-            by_level[g[b * nq + q].level].push_back(b * nq + q);
-
-    for (int L = 0; L <= max_level; ++L)
+    struct GraphTile
     {
-        const std::vector<int> &tiles = by_level[L];
-        // il calcolo sul livello successivo deve avvenire solo quando concluso quello corrente
-        #pragma omp parallel for
-        for (std::size_t t = 0; t < tiles.size(); ++t)
-            compute_tile(g, tiles[t], weights, values, item_block, cap_block);
+      private:
+        bool _claimed{false};
+
+      public:
+        int b = 0;
+        int q = 0;
+        int row_begin = 0;
+        int col_begin = 0;
+        int stride = 0;
+        int rows = 0;
+        int width = 0;
+        int id = -1;
+
+        GraphTile() = default;
+        GraphTile(int b, int q, int row_begin, int col_begin, int stride,
+                  int rows_local, int width, int id);
+
+        int col_start() const;
+        int col_end() const;
+
+        bool compute(const DAG &dag);
+    };
+    ```
+  ],
+)
+
+Ogni tile è quindi un descrittore dell'operazione di calcolo, il campo `_claimed` è usato come guardia di idempotenza e fa si che, se compute viene chiamato due volte, la seconda volta ritornerà `false` perchè il calcolo è già stato effettuato. Compute implementa la solita ricorrenza già descritta nel capitolo classico.
+
+#figure(
+  caption: "Implementazione DAG: `GraphTile::compute`",
+  kind: "listing",
+  supplement: [Listato],
+  sourcecode[
+    ```cpp
+    bool GraphTile::compute(const DAG &dag)
+    {
+        bool claimed = false;
+        if (!std::atomic_ref<bool>(_claimed).compare_exchange_strong(
+                claimed, true, std::memory_order_acq_rel))
+            return false;
+
+        DpTable &dp = dag.dp_table();
+        const auto weights = dag.weights_view();
+        const auto values = dag.values_view();
+
+        // p/q sono già spostati sulla prima colonna del tile: indicizzarli
+        // con l'offset locale c consente a -O3 di vettorizzare entrambi i loop.
+        for (int a = 0; a < rows; ++a)
+        {
+            const int i = row_begin + a; // riga DP scritta; item i - 1
+            const int wi = weights[i - 1];
+            const int pi = values[i - 1];
+            const int *p = dp.row(i - 1).data() + col_begin;
+            int *q = dp.row(i).data() + col_begin;
+            const int c_fit = std::clamp(wi - col_begin, 0, width);
+
+            for (int c = 0; c < c_fit; ++c)
+                q[c] = p[c];
+
+            const int n_take = width - c_fit;
+            for (int k = 0; k < n_take; ++k)
+            {
+                const int c = c_fit + k;
+                q[c] = std::max(p[c], p[c - wi] + pi);
+            }
+        }
+
+        return true;
     }
     ```
   ],
 )
 
-La barriera implicita a fine `parallel for` completa il livello $L$ prima dell'avvio del livello $L+1$: ogni tile trova quindi completati tutti i predecessori appartenenti ai livelli precedenti. Il valore ottimo si legge infine in `dp(n, capacity)`.
+=== Level View
 
-Il calcolo di un singolo tile (`compute_tile`) applica la ricorrenza classica alla porzione di riga del tile. Per ogni item locale, `r = tile.row_begin + a` è la riga globale scritta e `r - 1` quella letta; le colonne sono `tile.col_begin + c`. Il prefisso in cui l'item non entra copia la riga precedente; nel resto della larghezza il caso take legge `dp(r - 1, w - w_i)` direttamente dalla riga globale. Non esiste un ramo separato per la sorgente in un tile a sinistra: la riga precedente è unica e completa, mentre gli archi same-row garantiscono che le tile a sinistra abbiano già scritto le colonne necessarie. L'estremo `c_fit` separa i due intervalli e si calcola una volta per riga.
+La level view è una struttura dati che ordina i vertici in frontiere eseguibili parallelamente dette livelli.
 
-La funzione di alto livello `knapsackdpdag` incolla le fasi: costruzione del grafo, inizializzazione dell'arena (`first_touch`), risoluzione, ricostruzione della soluzione e al termine registra in `DAGStats` il numero di tile ($n_b dot n_q$), di archi e di livelli, insieme alla larghezza dei livelli (tile per livello, riassunta con media, mediana, minimo e massimo): sono le statistiche riportate in @tab:dag-frontiers nella sezione dei risultati.
+#figure(
+  caption: "Implementazione DAG: dichiarazione di `DAGLevelView`",
+  kind: "listing",
+  supplement: [Listato],
+  sourcecode[
+    ```cpp
+    struct DAGLevelView
+    {
+        DAG &dag;
+        std::vector<std::vector<std::reference_wrapper<GraphTile>>> levels;
+        DAGLevelViewStats stats;
+
+        explicit DAGLevelView(DAG &dag) : dag(dag) {}
+
+        const DAGLevelViewStats &get_dag_stats() const;
+        KnapsackSolution compute() const;
+    };
+    ```
+  ],
+)
+
+Questa struttura viene costruita dal DAG stesso tramite il metodo as_levels
+
+#figure(
+  caption: "Implementazione DAG: `DAG::as_levels`",
+  kind: "listing",
+  supplement: [Listato],
+  sourcecode[
+    ```cpp
+    DAGLevelView DAG::as_levels()
+    {
+        DAGLevelView view(*this);
+
+        const std::size_t V = boost::num_vertices(g);
+        if (V == 0)
+            return view;
+
+        std::vector<int> level(V, 0);
+        int max_level = 0;
+        for (std::size_t v = 0; v < V; ++v)
+        {
+            for (auto e : boost::make_iterator_range(boost::in_edges(v, g)))
+            {
+                const auto u = boost::source(e, g);
+                level[v] = std::max(level[v], level[u] + 1);
+            }
+            max_level = std::max(max_level, level[v]);
+        }
+
+        view.levels.resize(static_cast<std::size_t>(max_level) + 1);
+        for (std::size_t v = 0; v < V; ++v)
+            view.levels[static_cast<std::size_t>(level[v])].push_back(std::ref(g[v]));
+
+        view.stats.tiles = static_cast<int>(V);
+        view.stats.edges = static_cast<int>(boost::num_edges(g));
+        view.stats.levels = static_cast<int>(view.levels.size());
+        for (const auto &level_tiles : view.levels)
+            view.stats.frontier(level_tiles.size());
+
+        return view;
+    }
+    ```
+  ],
+)
+
+In cui si applica la funzione `AssignLevels` vista nello pseudocodice, il metodo compute lancia semplicemente in parallelo i worker che eseguiranno livello per livello il metodo `compute` dei `GraphTile`.
+
+=== Scheduler
+Come accennato nello pseudocodice lo scheduler si compone di una coda di ready, in cui vengono messi i vertici pronti alla computazione.
+
+#figure(
+  caption: "Implementazione DAG: scheduler",
+  kind: "listing",
+  supplement: [Listato],
+  sourcecode[
+    ```cpp
+    struct PathScheduler
+    {
+        DAG &dag;
+        Graph &g;
+        std::vector<std::atomic<int>> indeg;
+        boost::lockfree::queue<int> ready;
+        std::atomic<int> remaining;
+
+        explicit PathScheduler(DAG &dag)
+            : dag(dag), g(dag.graph()), indeg(boost::num_vertices(g)),
+              ready(static_cast<std::size_t>(boost::num_vertices(g))),
+              remaining(static_cast<int>(boost::num_vertices(g)))
+        {
+            for (std::size_t v = 0; v < indeg.size(); ++v)
+                indeg[v].store(static_cast<int>(boost::in_degree(v, g)),
+                               std::memory_order_relaxed);
+        }
+
+        void push(int v)
+        {
+            ready.push(v);
+        }
+
+        int pop()
+        {
+            int v = -1;
+            if (!ready.pop(v))
+                return -1;
+            return v;
+        }
+    };
+    ```
+  ],
+)
+
+Lo scheduler, quando viene instanziato, memorizza in un vettore di `atomic` il numero di archi entranti in ogni vertice; questo vettore serve per sapere quanti predecessori rimangono da calcolare per ciascun vertice e verrà usato da tutti i worker.
+
+#figure(
+  caption: "Implementazione DAG: `worker`",
+  kind: "listing",
+  supplement: [Listato],
+  sourcecode[
+    ```cpp
+    void worker(PathScheduler &scheduler)
+    {
+        DAG &dag = scheduler.dag;
+        Graph &g = scheduler.g;
+
+        while (true)
+        {
+            if (scheduler.remaining.load(std::memory_order_acquire) == 0)
+                break; // ogni tile è stato calcolato
+
+            const int v = scheduler.pop();
+            if (v < 0)
+            {
+                std::this_thread::yield(); // coda temporaneamente vuota
+                continue;
+            }
+
+            g[static_cast<std::size_t>(v)].compute(dag);
+
+            for (auto e : boost::make_iterator_range(
+                     boost::out_edges(static_cast<Graph::vertex_descriptor>(v), g)))
+            {
+                const int u = static_cast<int>(boost::target(e, g));
+                // il worker che porta il contatore a zero accoda il tile
+                if (scheduler.indeg[u].fetch_sub(1, std::memory_order_acq_rel) == 1)
+                    scheduler.push(u);
+            }
+
+            scheduler.remaining.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    }
+    ```
+  ],
+)
+
+Inizialmente nella coda di ready dello scheduler sarà memorizzato solo il `GraphTile` in alto a sinistra della tabella, i worker scoderanno tutti i vertici ready del grafo e una volta computati ne aggiungeranno i successori, così via fino a che non ci saranno più vertici su cui eseguire il calcolo.
+
 
 == Risultati
 
 === Esecuzione dell'esperimento
 
-Le misure condividono l'ambiente del capitolo precedente: nodo ARM Neoverse-N1 del cluster mercurio e `kpbench` compilato con GCC 14.2.0 in preset Release. La campagna arena ha eseguito 3 ripetizioni per configurazione e 21 sui punti chiave; il confronto con il classic usa la campagna first-touch corrente. Il confronto del solo calcolo usa `compute`, mentre il wall time include anche la costruzione del grafo e la gestione dell'arena. Poiché le dipendenze derivano dai pesi, un'estensione potrebbe riutilizzare il grafo al variare dei soli profitti; questa possibilità non è stata misurata.
+Le misure condividono l'ambiente del capitolo precedente: nodo ARM Neoverse-N1 del cluster mercurio e `kpbench` compilato con GCC 14.2.0 in preset Release.La campagna è stata effettuata con 21 configurazioni(geometrie) diverse, con 3 ripetizioni per configurazione, prendendo la mediana del risultato.
 
 === Scalabilità
 
-
-
-#figure(
-  image("../images/perf_kpdpdag_speedup_vs_n.png", width: 100%),
-  caption: [Speedup di `compute` (a sinistra) e del wall time (a destra) del solver DAG arena al variare dei thread per $n=1000$ e $n=5000$ (capacità $10^6$, geometria $(25,10^4)$, modalità `prefault`, mediana di 3 ripetizioni).],
-) <fig:dag-speedup>
-
-La @tab:dag-campaigns riassume la configurazione della campagna di @fig:dag-speedup.
-
-#figure(
-  table(
-    columns: 5,
-    [$n$], [$C$], [$W_"max"$], [$"item"_b$ × $"cap"_b$], [thread (ripetizioni)],
-    [1000], [$10^6$], [10], [(25, 10⁴)], [1, 8, 32 (3); 32 (21)],
-    [5000], [$10^6$], [10], [(25, 10⁴)], [1, 8, 32 (3); 1, 32 (21)],
-  ),
-  caption: [Configurazioni della campagna arena di @fig:dag-speedup; geometria fissata e modalità `prefault`, mediana di 3 ripetizioni.],
-) <tab:dag-campaigns>
-
-La campagna riassunta in @tab:dag-campaigns copre $n=1000$ e $n=5000$ con geometria fissata. Lo speedup di `compute` a 32 thread è circa $6.6$ a $n=1000$ e $7.0$ a $n=5000$; quello del wall time è circa $4.1$ e $4.2$. Il wall time resta limitato da `graph_build`, `first_touch` e `teardown`; la @fig:dag-arena-ab e la @tab:dag-arena-vs-classic mostrano il confronto con il classic, mentre la @fig:dag-block-grid dettaglia le fasi per geometria.
+Prima di osservare lo speedup, si può procedere a una valutazione preliminare del parallelismo ottenibile sfruttando opportunamente la vista a livelli.
 
 #figure(
   table(
     columns: 8,
     [$n$], [$"item"_b$], [$"cap"_b$], [tile], [livelli], [$"min"$], [$"mediana"$], [$"media"\/"max"$],
+    [50], [2], [$10^3$], [25025], [1025], [1], [25.0], [24.4 \/ 25],
+    [50], [5], [$10^3$], [10010], [1010], [1], [10.0], [9.9 \/ 10],
+    [50], [10], [$10^3$], [5005], [1005], [1], [5.0], [5.0 \/ 5],
+    [50], [25], [$10^3$], [2002], [1002], [1], [2.0], [2.0 \/ 2],
     [1000], [10], [$10^4$], [10100], [200], [1], [48.9], [50.5 \/ 100],
     [1000], [25], [$10^4$], [4040], [140], [1], [34.7], [28.9 \/ 40],
     [5000], [10], [$10^3$], [500500], [1500], [1], [368.4], [333.7 \/ 500],
@@ -143,85 +367,92 @@ La campagna riassunta in @tab:dag-campaigns copre $n=1000$ e $n=5000$ con geomet
     [5000], [25], [$10^3$], [200200], [1200], [1], [193.9], [166.8 \/ 200],
     [5000], [25], [$10^4$], [20200], [300], [1], [74.6], [67.3 \/ 101],
   ),
-  caption: [Statistiche dei livelli per le geometrie della campagna arena (larghezza = tile per livello).],
+  caption: [Statistiche dei livelli per le geometrie delle campagne arena e locali (larghezza = tile per livello).],
 ) <tab:dag-frontiers>
 
-Le statistiche di @tab:dag-frontiers mostrano che la geometria dei tile modifica la larghezza dei livelli e quindi il parallelismo disponibile. L'inserimento row-major garantisce l'ordine topologico; nelle configurazioni analizzate, le frontiere sono disposte lungo anti-diagonali. I valori riportati sono quelli misurati per ciascuna configurazione.
-
-Per interpretare il parallelismo disponibile si possono definire work e span. Sia $G=(V,E)$ il DAG e $c(v)$ il costo del tile $v$: il work è il costo complessivo, mentre lo span è il costo del cammino critico:
+In @tab:dag-frontiers si può osservare la distribuzione della popolazione dei vari livelli al variare di alcune geometrie, le colonne: min, mediana e media/max si riferiscono al numero di elementi nei livelli. Nelle geometrie più piccole, dove la popolazione è limitata lo è per conseguenza anche il parallelismo, mentre nelle geometrie più grandi dove la popolazione è più ricca lo sarà per conseguenza anche il parallelismo. Questa conseguenza è più formalmente modellabile se si applica il modello work-span; sia $G=(V,E)$ il DAG e $c(v)$ il costo del tile $v$: il work è il costo complessivo, mentre lo span è il costo del cammino critico:
 
 $ W = sum_(v in V) c(v), quad S = max_(P "cammino in" G) sum_(v in P) c(v). $
 
 Ipotizzando che tutti i tile abbiano lo stesso costo, allora $W/S_"levels" = abs(V)/L$, dove $L$ è il numero di livelli: il parallelismo medio coinciderebbe quindi con la larghezza media riportata in tabella. Per esempio, a $n=5000$, con `item_block=25` e `cap_block=10^4`, si ottiene $20200/300 approx 67.3$. Tuttavia questa è un approssimazione, un modello più preciso richiederebbe una stima più accurata del costo di ogni span.
 
+=== Speedup: Level View
 
+#figure(
+  image("../images/perf_kpdpdag_wall_speedup_levelview.png", width: 100%),
+  caption: [Speedup wall del DAG level view per $n=1000$ e $n=5000$, capacità $10^6$, geometria $(25,10^4)$, modalità `prefault`.],
+) <fig:dag-wall-speedup-levelview>
+
+In @fig:dag-wall-speedup-levelview è mostrato lo speedup del wall time al variare dei thread per l'algoritmo DAG in versione `LevelView`. La geometria scelta con blocchi di elementi da 25 e blocchi di capacità di $10^4$ si è rivelata quella con il parallelismo più alto ed è quindi stata presa come riferimento. Dal grafico emerge subito che il limite di speedup è più o meno simile a quello della versione classica dell'algoritmo con tempi di esecuzione molto simili.
+
+=== Speedup: Scheduler
+
+#figure(
+  image("../images/perf_kpdpdag_wall_speedup_scheduler.png", width: 100%),
+  caption: [Speedup wall del DAG scheduler per $n=1000$ e $n=5000$, capacità $10^6$, geometria $(25,10^4)$, modalità `prefault`.],
+) <fig:dag-wall-speedup-scheduler>
+
+In @fig:dag-wall-speedup-scheduler è riportato lo speedup del wall time al variare dei thread per la versione `scheduled`, con la stessa geometria di riferimento della vista a livelli. Il grafico mostra che anche lo scheduler raggiunge un limite di speedup confrontabile con quello della vista a livelli: i valori a 32 thread sono leggermente superiori (circa $4.4$ per $n=1000$ e $4.5$ per $n=5000$), mentre i wall time assoluti restano praticamente identici.
+
+=== Fasi del wall time
+
+I grafici in @fig:dag-wall-speedup-levelview e @fig:dag-wall-speedup-scheduler mostrano lo speedup complessivo; per capire da dove viene il limite conviene scomporre il wall time nelle fasi misurate. Le tabelle seguenti riportano la composizione per le stesse configurazioni dei due grafici ($n=1000$ e $n=5000$, geometria $(25,10^4)$, 1, 8 e 32 thread).
 
 #figure(
   table(
     columns: 6,
-    [thread], [wall time (ms)], [`graph_build` (ms)], [`first_touch` (ms)], [`compute` (ms)], [`teardown` (ms)],
-    [1], [2182], [40], [848], [1232], [60],
-    [8], [605], [40], [253], [249], [60],
-    [32], [516], [39], [238], [176], [61],
+    [$n$], [thread], [wall (s)], [`graph_build` (s)], [`first_touch` (s)], [`compute` (s)],
+    [1000], [1], [0.434], [0.005], [0.174], [0.243],
+    [1000], [8], [0.120], [0.005], [0.052], [0.051],
+    [1000], [32], [0.103], [0.005], [0.049], [0.037],
+    [5000], [1], [2.182], [0.024], [0.866], [1.233],
+    [5000], [8], [0.593], [0.023], [0.259], [0.252],
+    [5000], [32], [0.498], [0.024], [0.238], [0.176],
   ),
-  caption: [Fasi del solver DAG arena a $n=5000$, capacità $10^6$, geometria $(25,10^4)$, modalità `prefault` (mediana delle ripetizioni).],
-) <tab:dag-phases>
+  caption: [Composizione del wall time per la versione `LevelView` a $n=1000$ e $n=5000$, capacità $10^6$, geometria $(25,10^4)$.],
+) <tab:dag-phases-levelized>
 
-
-Il solver registra separatamente la costruzione del DAG nella fase `graph_build`, i cui tempi nella configurazione analizzata sono riportati in @tab:dag-phases. Tali misure non sono sufficienti a ricavare una legge di crescita del costo rispetto al solo numero di tile. Poiché grafo e dipendenze sono costruiti a partire dai pesi degli oggetti, una possibile estensione futura è il riutilizzo del grafo quando vengono modificati soltanto i profitti, lasciando invariati i pesi: questa eventualità riguarda una diversa gestione del solver e non è stata misurata nella campagna presentata.
-
-@tab:dag-phases mostra che a 32 thread `first_touch` (0.24 s), `compute` (0.18 s) e `teardown` (0.06 s) sono confrontabili, mentre `graph_build` resta circa 0.04 s. A 8 thread il wall scende a 0.60 s e a 1 thread a 2.18 s; in seriale `compute` (1.23 s) e `first_touch` (0.85 s) dominano il wall. La fase `first_touch` resta quindi una componente rilevante anche con l'arena; il suo costo non include l'azzeramento dell'intera tabella.
-
-=== Arena DP condivisa
-
-L'implementazione corrente usa un'unica tabella DP `(n+1) x (C+1)` row-major, dello stesso tipo del solver classico. Ogni vertice del grafo contiene soltanto un `TileRef` con offset di riga e colonna, stride, numero di righe e larghezza del tile; `compute_tile` scrive direttamente nelle righe globali e legge la riga precedente completa. Non ci sono blocchi di memoria per-tile né copie della riga di confine.
-
-Gli archi, i `dep_ranges`, `compute_levels` e il ciclo per livelli restano quelli descritti nella sezione precedente: l'arena cambia solo la memoria su cui lavorano i tile. La prima inizializzazione usa la stessa funzione del solver classico: il default è `prefault`, che azzera la riga 0 e tocca una pagina per volta; `full` e `row0` restano disponibili per il confronto tra modalità di inizializzazione.
-
-#figure(
-  image("../images/kpdpdag_arena_ab.png", width: 100%),
-  caption: [Confronto fra DAG arena e classic corrente a $n=5000$, capacità $10^6$, $W_"max"=10$, geometria $(25,10^4)$. A sinistra: speedup del wall time rispetto a 1 thread; a destra: ripartizione delle fasi a 32 thread (per il classic `graph_build` e `teardown` non si applicano e il residuo è in `other`). Per l'arena la modalità `full` è inclusa solo come confronto tra modalità di inizializzazione; il default è `prefault`.],
-) <fig:dag-arena-ab>
+Questa prima scomposizione mostra due cose: l'impatto della costruzione del grafo non aumenta vertiginosamente all'aumentare della dimensione del problema; si può quindi affermare che il collo di bottiglia non è questa fase. La seconda è che invece, `first_touch` quindi l'allocazione della tabella e compute quindi l'applicazione della ricorrenza si riducono molto a 8 thread ma smettono di migliorare subito dopo.
 
 #figure(
   table(
-    columns: 8,
-    [thread], [wall arena (s)], [wall classic (s)], [classic/arena], [`first_touch` arena (s)], [`first_touch` classic (s)], [`compute` arena (s)], [`compute` classic (s)],
-    [1], [2.18], [2.43], [1.11], [0.85], [0.85], [1.23], [1.53],
-    [8], [0.60], [0.56], [0.93], [0.25], [0.26], [0.25], [0.25],
-    [32], [0.52], [0.46], [0.89], [0.24], [0.24], [0.18], [0.16],
+    columns: 6,
+    [$n$], [thread], [wall (s)], [`graph_build` (s)], [`first_touch` (s)], [`compute` (s)],
+    [1000], [1], [0.436], [0.005], [0.174], [0.245],
+    [1000], [8], [0.118], [0.005], [0.052], [0.049],
+    [1000], [32], [0.099], [0.005], [0.049], [0.033],
+    [5000], [1], [2.191], [0.023], [0.866], [1.243],
+    [5000], [8], [0.584], [0.023], [0.257], [0.245],
+    [5000], [32], [0.490], [0.023], [0.238], [0.168],
   ),
-  caption: [Confronto corrente fra DAG arena e classic a $n=5000$, capacità $10^6$, geometria $(25,10^4)$, modalità `prefault` (mediana delle ripetizioni). Il rapporto è wall classic / wall arena.],
-) <tab:dag-arena-vs-classic>
+  caption: [Composizione del wall time per la versione `Scheduler` a $n=1000$ e $n=5000$, capacità $10^6$, geometria $(25,10^4)$.],
+) <tab:dag-phases-scheduled>
 
-A 32 thread il wall time dell'arena è 0.52 s contro 0.46 s del classic; `first_touch` è circa 0.24 s in entrambi e `compute` 0.18 s contro 0.16 s. A 1 thread l'arena è più veloce (2.18 s contro 2.43 s) e il `compute` scende a 1.23 s contro 1.53 s; a 8 thread i due solver sono sostanzialmente equivalenti sul wall (0.60 s contro 0.56 s). L'arena è quindi più efficiente in seriale e leggermente più lenta a 32 thread, dove `graph_build` e `teardown` aggiungono circa 0.10 s.
+Guardando anche @tab:dag-phases-scheduled si può evincere che anche cambiando l'ordine di esecuzione il risultato rimane il medesimo, per trarre delle conclusioni su questo comportamento è necessario confrontare tra loro le soluzioni.
 
-La modalità `full` dell'arena zeroizza l'intera tabella con la partizione del solver classico e, a 32 thread, richiede 3.07 s; è inclusa solo come confronto tra modalità di inizializzazione, mentre `prefault` è il default. La modalità `row0` sposta i page fault in `compute` (0.73 s a 32 thread) e non migliora il wall rispetto a `prefault` (0.83 s contro 0.52 s). Sulle quattro geometrie il wall dell'arena varia fra 0.52 e 1.46 s; `first_touch` resta fra 0.24 e 0.30 s, `compute` fra 0.18 e 0.29 s e `teardown` fra 0.06 e 0.13 s. A `cap_block` piccolo ($10^3$) il maggior numero di tile rende `graph_build` e `compute` più costosi.
-
-
-
-
-
-
-=== La granularità dei tile
+=== Confronto tra DAG e classico
 
 #figure(
-  image("../images/perf_kpdpdag_block_grid.png", width: 100%),
-  caption: [Effetto di `item_block` e `cap_block` sull'arena a $n=5000$, capacità $10^6$, 32 thread, modalità `prefault`. Pannelli: wall time, `graph_build`, `first_touch`, `compute`, `teardown` e altro (mediana di 3 ripetizioni).],
-) <fig:dag-block-grid>
+  image("../images/perf_three_way_wall_speedup.png", width: 100%),
+  caption: [Speedup del wall time (asse sinistro) e tempi assoluti (asse destro, scala logaritmica) di classic, DAG `levelized` e DAG `scheduled` sulle configurazioni comuni ($n=1000$ e $n=5000$, capacità $10^6$, geometria $(25,10^4)$, modalità `prefault`).],
+) <fig:three-way-wall-speedup>
 
-La @fig:dag-block-grid mostra l'effetto della geometria dei tile sull'arena a $n=5000$ e 32 thread. Con `cap_block=10^3` il maggior numero di tile rende `graph_build` ($0.38$–$0.67$ s) e `compute` ($0.27$–$0.29$ s) più costosi; con `cap_block=10^4` `graph_build` scende a $0.04$–$0.07$ s e il wall a $0.52$–$0.56$ s. `first_touch` resta fra $0.24$ e $0.30$ s e `teardown` fra $0.06$ e $0.13$ s. Il wall minimo si ottiene a $(25,10^4)$ con 0.516 s, dove anche `compute` è minimo (0.176 s). Non sono stati raccolti contatori hardware per l'arena; la figura riporta solo tempi.
-
-== Confronto fra le implementazioni classica e DAG
+I grafici in @fig:three-way-wall-speedup mostrano i wall speedup e i wall time di tutti e 3 gli algoritmi. La versione classica dell'algoritmo si dimostra scalare meglio e essere più rapida, sull'asse dei tempi si può vedere che siamo sotto al secondo in tutti i casi anche per configurazioni enormi; nella configurazione scelta in figura infatti la tabella da sola occupa più di 20GB.
 
 #figure(
-  image("../images/perf_big_crossover.png", width: 100%),
-  caption: [Tempi di `compute` $T_"plain"\/T_"dag"$ a capacità $10^6$ per il DAG arena ($>1$: DAG più veloce).],
-) <fig:kpdp-perf-crossover>
+  image("../images/perf_three_way_compute_speedup.png", width: 100%),
+  caption: [Speedup del `compute` (asse sinistro) e tempi assoluti (asse destro, scala logaritmica) di classic, DAG `levelized` e DAG `scheduled` sulle configurazioni comuni ($n=1000$ e $n=5000$, capacità $10^6$, geometria $(25,10^4)$, modalità `prefault`).],
+) <fig:three-way-compute-speedup>
+
+Anche se si comparano i soli tempi di applicazione della ricorrenza, la differenza rimane ed è anzi più netta ancora, i tempi di esecuzione diventano da subito talmente piccoli che parallelizzare ancora non porta nessun beneficio. Questo è un indizio che la dimensione del problema è sicuramente grande ma non comporta abbastanza operazioni a livello di calcolo da beneficiare dall'uso di più di 8 threads in parallelo; in effetti la ricorrenza richiede tipicamente due somme e una comparazione prima di effettuare un altra load e un'altra store, rendendo l'algoritmo di fatto piuttosto memory bound.
 
 #figure(
-  image("../images/perf_big_crossover_wall.png", width: 100%),
-  caption: [Wall time $T_"plain"\/T_"dag"$ a capacità $10^6$ per il DAG arena ($>1$: DAG più veloce).],
-) <fig:dag-crossover-wall>
+  image("../images/perf_classic_dag_ipc_mpki.png", width: 100%),
+  caption: [IPC e LLC MPKI di classic e DAG `levelized` a $n=1000$ e $n=5000$, capacità $10^6$, geometria $(25,10^4)$, modalità `prefault` (mediana delle ripetizioni).],
+) <fig:perf-ipc-mpki>
 
-In @fig:kpdp-perf-crossover, a $n=1000$ e $n=5000$ il rapporto classic/DAG è $1.26$\/$1.24$ a 1 thread, $1.00$ a 8 thread e $0.90$\/$0.92$ a 32 thread: il DAG arena è più veloce in seriale, mentre il classic recupera in parallelo. Sul wall time, @fig:dag-crossover-wall mostra $1.13$\/$1.11$ a 1 thread, $0.92$\/$0.93$ a 8 thread e $0.88$\/$0.89$ a 32 thread. I dati sono quelli della campagna arena corrente.
+Osservando i contatori `perf` riportati in @fig:perf-ipc-mpki si vede però che, la versione DAG anche se è più lenta genera meno miss e in configurazioni più grandi tiene l'IPC più alto rispetto alla versione classica, per cui in contesti in cui la RAM è più lenta della DDR4 montata sul nodo epito si potrebbero osservare dei comportamenti diversi sulle prestazioni.
+
+=== Conclusioni
+
+In generale comunque, si è visto sperimentalmente che le 3 soluzioni non hanno performance nettamente diverse, almeno sulla macchina su cui sono state testate. La dimensione del problema è un aspetto importante che cambia molto le prestazioni, ma a meno di tabelle con capacità che hanno ordini di grandezza superiori a quella usata; che difficilmente avrebbero senso, non si riesce a beneficiare oltre un certo limite dalla presenza di molti threads. Sono invece importanti tutte le ottimizzazioni applicabili alla memoria, che cambiano severamente la velocità di esecuzione dell'algoritmo.

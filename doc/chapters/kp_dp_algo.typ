@@ -5,7 +5,7 @@
 
 
 
-#let ParallelFor = iflike.with(kw1: "for", kw2: "do in parallel", kw3: "end")
+#let ParallelFor = iflike.with(kw1: "parallel for", kw2: "do", kw3: "end")
 
 #let dp_algo_dag_sequential = algorithm-figure.with(supplement: "Algoritmo")(
   "Tiled Knapsack DP",
@@ -136,53 +136,118 @@
     let cc = "capacity"
     let ib = "item_block"
     let cb = "cap_block"
-    Procedure("KnapsackDPDAG", ("weights:[]", "values:[]", "capacity", "item_block", "cap_block"), {
-      Assign[$g$][#CallInline("GenerateDAG", [$ww,cc,ib,cb$])]
+    Procedure("KnapsackDPDAG", ("weights:[]", "values:[]", "capacity", "item_block", "cap_block", "first_touch"), {
       Assign[$n$][#CallInline[$"len"$][$ww$]]
+      Assign[$"dp"$][$"DpTable"((n+1) times (cc+1))$]
+      Assign[$g$][#CallInline("GenerateDAG", [$ww,cc,ib,cb$])]
+      Call[InitializeArena][$"dp", "first_touch"$]
       Comment[I vertici del DAG sono in ordine topologico]
       Assign[$"levels"$][#CallInline("AssignLevels", [$g$])]
-      Assign[$L_"max"$][$max("level[v]" "for" v in g)$]
-      For($v in g$, {
-        Assign[$l$][$"level[v]"$]
-        Call[Append][$"by_level[l]"$,$v$]
-      })
-      For($l in "(0..L_max)"$, {
-        ParallelFor($v in "by_level[l]"$, {
-          CallInline("ComputeTile", [$g, v, ww, vv, ib, cb$])
+      For($l in "(0..len(levels)-1)"$, {
+        ParallelFor($v in "levels[l]"$, {
+          Call[ComputeTile][$"dp", v, ww, vv$]
         })
       })
-      Assign[$"last"$][$g[("nb" - 1) dot "nq" + "nq" - 1]$]
-      Assign[$"opt"$][$"last.block"("last.rows" - 1, "capacity" - "last.lo")$]
-      Return[$"opt"$]
+      Assign[$"opt"$][$"dp"(n, cc)$]
+      Assign[$"items"$][#CallInline("ReconstructItems", [$"dp", ww, vv, cc$])]
+      Return[$"items, opt"$]
     })
   },
 )
 
+#let KpDpScheduledDag = algorithm-figure.with(supplement: "Algoritmo")(
+  "KnapsackDPScheduledDAG",
+  {
+    import algorithmic: *
+    let ww = "weights"
+    let vv = "values"
+    let cc = "capacity"
+    let ib = "item_block"
+    let cb = "cap_block"
+    Procedure(
+      "KnapsackDPScheduledDAG",
+      ("weights:[]", "values:[]", "capacity", "item_block", "cap_block", "first_touch"),
+      {
+        Assign[$n$][#CallInline[$"len"$][$ww$]]
+        Assign[$"dp"$][$"DpTable"((n+1) times (cc+1))$]
+        Assign[$g$][#CallInline("GenerateDAG", [$ww,cc,ib,cb$])]
+        Call[InitializeArena][$"dp", "first_touch"$]
 
-#let ComputeDepRanges = algorithm-figure.with(supplement: "Algoritmo")(
-  "KnapsackDPDAG.ComputeDepRanges",
+        Comment[Ogni vertice conosce il numero di predecessori non ancora completati]
+        For($v in g$, {
+          Assign[$"indeg"[v]$][$"in_degree"(v)$]
+        })
+        Assign[$"remaining"$][$abs(V(g))$]
+        Assign[$"ready"$][$"empty queue"$]
+
+        Comment[Accoda in ordine row-major]
+        For($v in g$, {
+          If($"indeg"[v] = 0$, {
+            Call[Push][$"ready", v$]
+          })
+        })
+
+        Comment[Ogni worker estrae un tile pronto, lo calcola e rilascia i successori]
+        ParallelFor($"worker" in "(1..num_threads)"$, {
+          While($"remaining" > 0$, {
+            Assign[$v$][#CallInline("Pop", [$"ready"$])]
+            If($v = "none"$, {
+              Call[Yield][]
+            })
+            If($v != "none"$, {
+              Call[ComputeTile][$"dp", v, ww, vv$]
+              For($u in "successors"(v)$, {
+                Assign[$"indeg"[u]$][$"indeg"[u] - 1$]
+                If($"indeg"[u] = 0$, {
+                  Call[Push][$"ready", u$]
+                })
+              })
+              Assign[$"remaining"$][$"remaining" - 1$]
+            })
+          })
+        })
+
+        Assign[$"opt"$][$"dp"(n, cc)$]
+        Assign[$"items"$][#CallInline("ReconstructItems", [$"dp", ww, vv, cc$])]
+        Return[$"items, opt"$]
+      },
+    )
+  },
+)
+
+#let AddOverlappingBlocks = algorithm-figure.with(supplement: "Algoritmo")(
+  "KnapsackDPDAG.AddOverlappingBlocks",
   inset: (x: 0.2em, y: 0.42em),
   {
     import algorithmic: *
-    Procedure("ComputeDepRanges", ("tile", "weights:[]", "capacity", "item_block", "cap_block"), {
-      Assign[$n$][$"len(weights)"$]
-      Assign[$b$][$"tile.b"$]
-      Assign[$q$][$"tile.q"$]
-      Assign[$"lo"$][$q dot "cap_block"$]
-      Assign[$"hi"$][$min((q+1) dot "cap_block" - 1, "capacity")$]
-      Assign[$D$][$emptyset$]
-      For($i in "(b dot item_block + 1 .. min((b+1) dot item_block,n))"$, {
-        Assign[$w_i$][$"weights"[i-1]$]
-        Assign[$"d_lo"$][$max("lo" - w_i, 0)$]
-        Assign[$"d_hi"$][$min("hi" - w_i, "capacity")$]
-        If(
-          $"d_lo" <= "d_hi"$,
-          {
-            Assign[$D$][$D union {("d_lo", "d_hi")}$]
-          },
-        )
+    Procedure("AddOverlappingBlocks", ("tile", "item", "weights:[]", "capacity", "item_block", "cap_block", "preds"), {
+      Assign[$"i"$][$"tile.b" dot "item_block" + "item"$]
+      Assign[$w_i$][$"weights"[i]$]
+      Assign[$"col_start"$][$"tile.col_begin"$]
+      Assign[$"col_end"$][$"tile.col_begin" + "tile.width" - 1$]
+      Comment[Il primo item locale legge anche lo skip dal blocco superiore]
+      IfElseChain(
+        $"item" = 0$,
+        {
+          If($"tile.b" > 0$, {
+            Call[AddDependencyRange][$"tile.b" - 1, "col_start", "col_end", "capacity", "cap_block", "preds"$]
+            Call[AddDependencyRange][$"tile.b" - 1, "col_start" - w_i, "col_end" - w_i, "capacity", "cap_block", "preds"$]
+          })
+        },
+        {
+          Call[AddDependencyRange][$"tile.b", "col_start" - w_i, "col_start" - 1, "capacity", "cap_block", "preds"$]
+        },
+      )
+    })
+
+    Procedure("AddDependencyRange", ("block", "lo", "hi", "capacity", "cap_block", "preds"), {
+      Assign[$"lo"$][$max("lo", 0)$]
+      Assign[$"hi"$][$min("hi", "capacity")$]
+      If($"lo" <= "hi"$, {
+        For($"qp" in ("lo" div "cap_block" .. "hi" div "cap_block")$, {
+          Call[Append][$"preds", "tile"("block", "qp")."id"$]
+        })
       })
-      Return[$D$]
     })
   },
 )
@@ -192,32 +257,43 @@
   inset: (x: 0.2em, y: 0.42em),
   {
     import algorithmic: *
-    let AddVertex = Call.with("AddVertex")
     let AddEdge = Call.with("AddEdge")
+    let ww = "weights"
+    let cc = "capacity"
+    let ib = "item_block"
+    let cb = "cap_block"
+    Line[#strong[struct] GraphTile = (b: indice blocco item, q: indice blocco capacità, row_begin, col_begin, stride, rows, width, id)]
     Procedure("GenerateDAG", ("weights:[]", "capacity", "item_block", "cap_block"), {
       Assign[$n$][$"len(weights)"$]
       Assign[$"nb"$][$ceil(n/"item_block")$]
       Assign[$"nq"$][$ceil(("capacity"+1)/"cap_block")$]
-      Assign[$g$][$"Graph{}"$]
-      Comment[Fase 1: creazione dei vertici e degli intervalli in ordine row-major]
+      Assign[$g$][$"Graph"("nb" dot "nq")$]
+
+      Comment[Fase 1: vertici e geometria dei tile in ordine row-major]
       For($b in "(0..nb-1)"$, {
+        Assign[$"i_start"$][$b dot "item_block"$]
+        Assign[$"rows"$][$min((b+1) dot "item_block", n) - "i_start"$]
         For($q in "(0..nq-1)"$, {
-          AddVertex[$(b,q)$]
-          Assign[$"dep_ranges"$][#CallInline("ComputeDepRanges", [$"tile"(b,q),"weights","capacity","item_block","cap_block"$])]
+          Assign[$"lo"$][$q dot "cap_block"$]
+          Assign[$"width"$][$min("cap_block", "capacity" + 1 - "lo")$]
+          Assign[$v$][$b dot "nq" + q$]
+          Assign[$g[v]$][$"GraphTile"(b, q, "i_start" + 1, "lo", "capacity" + 1, "rows", "width", v)$]
         })
       })
-      Comment[Fase 2: creazione degli archi]
+
+      Comment[Fase 2: archi in ordine row-major]
       For($b in "(0..nb-1)"$, {
         For($q in "(0..nq-1)"$, {
-          If(
-            $b >= 1$,
-            {
-              Comment[Dipendenza del caso skip]
-              AddEdge[$(b-1,q) arrow (b,q)$]
-            },
-          )
-          Comment[Dipendenze del caso take dai tile superiori e sinistri]
-          Call[AddEdgesFromDependencyRanges][$g$, $(b,q)$, $"dep_ranges"$]
+          Assign[$"tile"$][$g[b dot "nq" + q]$]
+          Assign[$"preds"$][$emptyset$]
+          For($a in "(0..tile.rows-1)"$, {
+            Call[AddOverlappingBlocks][$"tile", a, ww, cc, ib, cb, "preds"$]
+          })
+          Call[Sort][$"preds"$]
+          Call[Unique][$"preds"$]
+          For($"src" in "preds"$, {
+            AddEdge[$"src" arrow "tile.id"$]
+          })
         })
       })
       Return[$g$]
@@ -231,19 +307,21 @@
   {
     import algorithmic: *
     Procedure("KnapsackDPDAG.AssignLevels", "g", {
-      Comment[Row-major: quando si visita v, tutti i predecessori hanno livello già assegnato]
-      For($v in g$, {
-        IfElseChain(
-          $"Pred(v)" = emptyset$,
-          {
-            Assign["level[v]"][0]
-          },
-          {
-            Assign["level[v]"][$max("p.level" in "Pred"(v)) + 1$]
-          },
-        )
+      Assign[$V$][$abs(V(g))$]
+      Assign[$"level"$][$"array"(V, 0)$]
+      Assign[$L_"max"$][0]
+      Comment[Row-major: quando si visita v, i predecessori hanno già un livello]
+      For($v in "(0..V-1)"$, {
+        For($u in "Pred"(v)$, {
+          Assign[$"level"[v]$][$max("level"[v], "level"[u] + 1)$]
+        })
+        Assign[$L_"max"$][$max(L_"max", "level"[v])$]
       })
-      Return[$"level"$]
+      Assign[$"levels"$][$"array"(L_"max" + 1, emptyset)$]
+      For($v in "(0..V-1)"$, {
+        Call[Append][$"levels"["level"[v]], v$]
+      })
+      Return[$"levels"$]
     })
   },
 )
@@ -254,41 +332,30 @@
   {
     import algorithmic: *
     Procedure("KnapsackDPDAG.ComputeTile", ("dp", "tile", "weights:[]", "values:[]"), {
-      Comment[La tabella dp è globale: tile.row_begin e tile.col_begin sono offset assoluti]
-      Assign[$"lo"$][$"tile.col_begin"$]
+      Comment[La dp passata per parametro è un riferimento all'area di memoria che la contiene]
       For($a in "(0..tile.rows-1)"$, {
-        Assign[$i$][$"tile.row_begin" + a$]
-        Assign[$w_i$][$"weights"[i-1]$]
-        Assign[$v_i$][$"values"[i-1]$]
-        Assign[$"c_fit"$][$max(min(w_i - "lo", "tile.width"), 0)$]
-        Call[CopySkipPrefix][$"dp"$, $"tile"$, $a$, $"c_fit"$]
-        Call[ComputeTake][$"dp"$, $"tile"$, $a$, $"c_fit"$, $w_i$, $v_i$]
+        Assign[$r$][$"tile.row_begin" + a$]
+        Assign[$w_i$][$"weights"[r-1]$]
+        Assign[$v_i$][$"values"[r-1]$]
+        Assign[$"c_fit"$][$max(min(w_i - "tile.col_begin", "tile.width"), 0)$]
+
+        Comment[Copia la riga precedente dove l'item non entra nella capacità]
+        For($c in "(0..c_fit-1)"$, {
+          Assign[$w$][$"tile.col_begin" + c$]
+          Assign[$"dp"(r,w)$][$"dp"(r-1,w)$]
+        })
+
+        Assign[$"n_take"$][$"tile.width" - "c_fit"$]
+        Comment[Applica il caso take leggendo la riga precedente globale dell'arena]
+        For($k in "(0..n_take-1)"$, {
+          Assign[$c$][$"c_fit" + k$]
+          Assign[$w$][$"tile.col_begin" + c$]
+          Assign[$"take"$][$"dp"(r-1, w - w_i) + v_i$]
+          Assign[$"dp"(r,w)$][$max("dp"(r-1,w), "take")$]
+        })
       })
     })
   },
 )
 
-#let ComputeTileSubroutines = algorithm-figure.with(supplement: "Algoritmo")(
-  "KnapsackDPDAG.ComputeTile: routine ausiliarie",
-  inset: (x: 0.2em, y: 0.42em),
-  {
-    import algorithmic: *
-    Procedure("CopySkipPrefix", ("dp", "tile", "a", "c_fit"), {
-      Comment[Copia la riga precedente nelle colonne in cui l'item non entra nella capacità]
-      For($c in "(0..c_fit-1)"$, {
-        Assign[$r$][$"tile.row_begin" + a$]
-        Assign[$w$][$"tile.col_begin" + c$]
-        Assign[$"dp"(r,w)$][$"dp"(r-1,w)$]
-      })
-    })
-    Procedure("ComputeTake", ("dp", "tile", "a", "c_fit", "w_i", "v_i"), {
-      Comment[Applica il caso take leggendo la riga precedente globale dell'arena]
-      For($c in "(c_fit..tile.width-1)"$, {
-        Assign[$r$][$"tile.row_begin" + a$]
-        Assign[$w$][$"tile.col_begin" + c$]
-        Assign[$"take"$][$"dp"(r-1, w - w_i) + v_i$]
-        Assign[$"dp"(r,w)$][$max("dp"(r-1,w), "take")$]
-      })
-    })
-  },
-)
+

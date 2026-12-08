@@ -67,16 +67,12 @@ Gli `sbatch` del repository eseguono le misure su una NVIDIA A100-PCIE-40GB, var
 
 `dp_ms` è misurato sull'host dall'inizio del ciclo dei lanci alla sincronizzazione finale: comprende lanci, esecuzione sul device e sincronizzazione, non il solo tempo dei kernel CUDA. Sono esclusi allocazione e `cudaMemset` iniziali, oltre ai successivi trasferimenti, alla ricostruzione della soluzione e alle deallocazioni.
 
-=== Effetto dei thread per blocco
+=== Scalabilità
 
-#figure(
-  image("../images/perf_kpdpgpu_block_size.png", width: 100%),
-  caption: [Intervallo `dp_ms` per famiglia di pesi e capacità (mediana su 21 ripetizioni). Sopra: tempi del ciclo DP GPU; sotto: rapporto rispetto a 32 thread per blocco.],
-) <fig:kpdpgpu-block-size>
+//<Speedup-gpu>
 
-Nella campagna i valori mediani del wall time sono centinaia di millisecondi, mentre `dp_ms` è generalmente di pochi millisecondi e arriva a qualche decina di millisecondi nelle configurazioni più lente a capacità $10^7$. Il wall time è quindi prevalentemente costituto da operazioni esterne al ciclo DP GPU, tra cui inizializzazione CUDA, allocazioni, trasferimenti, ricostruzione della soluzione e deallocazioni. Queste attività non sono cronometrate separatamente, quindi non è possibile assegnare a ciascuna una quota del costo totale. `dp_ms` consente di confrontare le geometrie di lancio sul solo ciclo DP GPU, ma non rappresenta il wall time del solver.
 
-Alle capacità $10^5$ e $10^6$, `dp_ms` mostra variazioni meno ampie in valore assoluto rispetto alla capacità $10^7$, senza essere perfettamente costante al variare del blocco. A capacità $10^7$ il tempo scende fortemente passando da 32 a 256 thread per blocco. Le differenze fra le configurazioni oltre 256 thread sono invece molto più contenute rispetto a quelle osservate fra 32 e 256 thread, e il minimo puntuale dipende dalla ripetizione e dal seed.
+
 
 === Robustezza rispetto al seed
 
