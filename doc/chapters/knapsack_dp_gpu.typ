@@ -73,20 +73,8 @@ Gli `sbatch` del repository eseguono le misure su una NVIDIA A100-PCIE-40GB, var
 
 
 
-
-=== Robustezza rispetto al seed
-
-#figure(
-  image("../images/perf_kpdpgpu_seed9.png", width: 100%),
-  caption: [Intervallo `dp_ms` a capacità $10^7$ per nove seed: punti = mediane di 5 ripetizioni; linea = mediana delle mediane; seed 42 in arancione.],
-) <fig:kpdpgpu-seed9>
-
-La campagna a seed variabile consente di distinguere la ripetibilità sullo stesso seed dalla sensibilità all'istanza. In entrambe le famiglie di pesi, i confronti 32–256 thread conservano una differenza ampia e dello stesso segno in tutti i seed: cambiare la geometria modifica fortemente la durata di `dp_ms`. Al contrario, 256 e 1024 thread mostrano tempi vicini e le differenze per seed cambiano di segno in vari casi, quindi non si dimostra un peggioramento sistematico oltre 256 thread.
-
 === Confronto con il solver classico CPU
 
 
 
-Il confronto con il solver classico CPU usa le stesse istanze e lo stesso seed ed è limitato alle configurazioni campionate. Il wall time della GPU è circa $0.30$ s a capacità $10^6$, contro circa $0.029$ s del run CPU seriale e circa $0.033$ s di quello a 32 thread. A capacità $10^7$ i migliori wall time GPU sono vicini al run CPU seriale, intorno a $0.295$ s, mentre il wall time della CPU a 32 thread resta di circa $0.083$ s. Nelle configurazioni misurate non emerge quindi un vantaggio della GPU sul wall time; il risultato non viene generalizzato ad altre configurazioni.
 
-Il confronto fra le fasi di calcolo usa l'intervallo host `dp_ms` per la GPU e `compute` registrato dai timer della CPU: non sono misure omogenee dei rispettivi dispositivi. Con `maxWeight=10`, a capacità $10^6$ la configurazione GPU con mediana minima di `dp_ms` impiega circa $3.61$ ms, meno dei circa $15$ ms di `compute` del solver classico seriale, ma più dei circa $2.4$ ms a 32 thread. A capacità $10^7$ la configurazione GPU migliore impiega circa $6.85$ ms, meno di `compute` sia seriale, circa $167$ ms, sia a 32 thread, circa $22.2$ ms. Il vantaggio del ciclo DP GPU rispetto a `compute` seriale non implica quindi un vantaggio sul wall time.

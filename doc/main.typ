@@ -17,6 +17,6 @@ Il documento presenta tre implementazioni parallele dell'algoritmo dello zaino b
 
 #include "chapters/knapsack_dp_gpu.typ"
 
-
+#include "chapters/ai.typ"
 
 #bibliography("biblio.bib", style: "ieee", title: [Bibliografia])
