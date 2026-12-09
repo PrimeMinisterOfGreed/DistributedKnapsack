@@ -63,18 +63,36 @@ La sincronizzazione è garantita implicitamente dal modello di esecuzione degli 
 
 === Esecuzione dell'esperimento
 
-Gli `sbatch` del repository eseguono le misure su una NVIDIA A100-PCIE-40GB, variando la famiglia di pesi ($"maxWeight" in {10, 1000}$), i thread per blocco ($"KP_GPU_THREADS" in {32, 64, 128, 256, 512, 1024}$) e la capacità ($10^5$, $10^6$, $10^7$). Ogni esecuzione registra il wall time `time_s` e l'intervallo `dp_ms`; il campionamento è riassunto in @tab:misure-campionamento. La griglia contiene sempre $ceil((C+1)/t)$ blocchi: variare $t$ cambia la geometria di lancio, non il numero complessivo di celle elaborate. Si considerano multipli di 32 perché i thread vengono schedulati in warp di 32 lane.
-
-`dp_ms` è misurato sull'host dall'inizio del ciclo dei lanci alla sincronizzazione finale: comprende lanci, esecuzione sul device e sincronizzazione, non il solo tempo dei kernel CUDA. Sono esclusi allocazione e `cudaMemset` iniziali, oltre ai successivi trasferimenti, alla ricostruzione della soluzione e alle deallocazioni.
+La campagna è stata eseguita su una NVIDIA A100-PCIE-40GB con $n in {50, 500, 5000}$, variando la famiglia di pesi ($"maxWeight" in {10, 1000}$), i thread per blocco (`KP_GPU_THREADS` in {32, 64, 96, 128, 192, 256, 384, 512, 768, 1024}) e la capacità ($10^5$–$10^8$, con coppie $(n, C)$ limitate a una tabella DP di circa 20 GB). In totale sono state eseguite 3780 run (21 ripetizioni per configurazione, seed 42), registrando `time_s`, `dp_ms`, profitto e peso.
 
 === Scalabilità
 
-//<Speedup-gpu>
+#figure(
+  image("../images/perf_kpdpgpu_block_speedup.png", width: 100%),
+  caption: [Speedup del ciclo DP GPU al variare dei thread per blocco, rispetto al blocco da 32 thread, per $n$, capacità e famiglia di pesi (mediana di 21 repliche).],
+) <fig:kpdpgpu-block-speedup>
+
+La @fig:kpdpgpu-block-speedup riporta lo speedup $S(t) = T_"DP"(32) \/ T_"DP"(t)$ calcolato sui tempi `dp_ms` (intervallo host, quindi include lanci e sincronizzazione). Lo speedup cresce con la capacità e con $n$: a $10^5$ è limitato (circa $1.3$ per $"maxWeight"=10$, mentre la curva con $"maxWeight"=1000$ è piatta e in parte rumorosa), a $10^6$ va da $1.3$ a $2.0$, a $10^7$ da $2.1$ a $3.3$, e sulle configurazioni più grandi ($10^8$ per $n=50$, $10^6$ per $n=5000$) raggiunge $3.3$–$3.8$. In tutte le configurazioni la curva satura tra 256 e 512 thread per blocco, oltre i quali non si osservano guadagni. Il blocco da 32 thread è penalizzato perché contiene un solo warp: il numero di blocchi residenti per SM limita l'occupazione, mentre un blocco da 256 thread (8 warp) la satura. A capacità piccole il lavoro per kernel è troppo ridotto perché la geometria di lancio incida in modo significativo.
 
 
 
 === Confronto con il solver classico CPU
 
+#figure(
+  table(
+    columns: 8,
+    [$n$], [$C$], [$"mw"$], [GPU (s)], [CPU 1t (s)], [CPU 32t (s)], [CPU1\/GPU], [CPU32\/GPU],
+    [50], [1e6], [10], [0.329], [0.025], [0.006], [0.08], [0.02],
+    [50], [1e7], [10], [0.305], [0.262], [0.053], [0.86], [0.17],
+    [50], [1e7], [1000], [0.306], [0.258], [0.053], [0.84], [0.17],
+    [5000], [1e6], [10], [0.378], [2.410], [0.449], [6.37], [1.19],
+  ),
+  caption: [Confronto dei wall time tra GPU (block size 256) e solver classico CPU (1 e 32 thread) sulle configurazioni comuni (mw = `maxWeight`). Il rapporto è CPU\/GPU: valori maggiori di 1 indicano che la GPU è più veloce.],
+) <tab:gpu-vs-cpu-wall>
 
+#figure(
+  image("../images/perf_gpu_wall_vs_cpu32_n5000.png", width: 100%),
+  caption: [Wall time assoluto per $n=5000$, $C=10^6$, $"maxWeight"=10$: GPU al variare del block size (mediana e IQR su 21 run) e CPU classic a 32 thread (mediana e IQR).],
+) <fig:gpu-wall-vs-cpu32>
 
-
+La @tab:gpu-vs-cpu-wall confronta i wall time sulle configurazioni per cui esistono misure CPU e GPU. A $n=50$ e $C=10^6$ la GPU è circa $13$ volte più lenta del CPU seriale e $51$ volte più lenta del CPU a 32 thread: il wall GPU è dominato dal costo fisso di inizializzazione del contesto CUDA e di allocazione, circa $0.3$ s. A $C=10^7$ il wall GPU si avvicina a quello seriale ($0.305$ s contro $0.262$ s) e resta circa $5.8$ volte sopra i 32 thread. A $n=5000$ e $C=10^6$ la GPU è invece $6.4$ volte più veloce del seriale e $1.2$ volte più veloce dei 32 thread; la @fig:gpu-wall-vs-cpu32 mostra però che il vantaggio dipende dal block size: con 32 thread per blocco il wall GPU ($0.477$ s) supera quello del CPU a 32 thread ($0.449$ s), mentre da 64 thread in su scende a $0.416$–$0.375$ s. Non ci sono dati CPU per $n=500$, per $C=10^5$, per $C=10^8$ né per $n=5000$ con $"maxWeight"=1000$.

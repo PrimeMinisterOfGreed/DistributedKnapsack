@@ -92,29 +92,10 @@ Il confronto fra le implementazioni dipende da tre parametri: la capacità $C$, 
 
 
 === Esecuzione dell'esperimento
-Il solver è stato eseguito su una CPU Neoverse-N1, basata su architettura ARM, con 80 core in un unico socket: ciascun core ha 64 KB di cache di primo livello dati ($approx 5$ MB aggregati) e 1 MB di cache di secondo livello privata ($approx 80$ MB sommati fra 80 core). Il programma è stato compilato con GCC 14.2.0 e il preset Release di CMake, che usa i flag di ottimizzazione predefiniti (-O3).
+Il solver è stato eseguito su una CPU Neoverse-N1, basata su architettura ARM, con 80 core in un unico socket: ciascun core ha 64 KB di cache di primo livello dati ($approx 5$ MB aggregati) e 1 MB di cache di secondo livello privata ($approx 80$ MB sommati fra 80 core). Il programma è stato compilato con GCC 14.2.0 e il preset Release di CMake, che usa i flag di ottimizzazione predefiniti (-O3). La campagna è stata eseguita con 12 geometrie diverse (oggetti × capacità) e 5 diversi seed; i dati sono la mediana di 3 ripetizioni per configurazione.
 
 
 === Speedup
-
-// REMOVE
-
-#figure(
-  table(
-    columns: 4,
-    [Solver, campione], [Gruppi di analisi], [Ripetizioni per gruppo], [Esecuzioni totali],
-    [GPU], [36 configurazioni, 1 seed], [21], [756],
-    [DP classico], [12 configurazioni, 1 seed], [21], [252],
-    [DAG], [12 geometrie, 1 seed], [21], [252],
-    [GPU], [324 gruppi configurazione–seed, 9 seed], [5 per seed], [1620],
-    [DAG], [108 gruppi geometria–thread–seed, 9 seed], [5 per seed], [540],
-  ),
-  caption: [Riepilogo del campionamento usato per valutare ripetibilità e sensibilità all'istanza],
-) <tab:misure-campionamento>
-
-//END
-
-Per questo esperimento il solver è stato eseguito con 12 geometrie diverse (oggetti x capacità) e lo stesso seed 42. I dati sono stati raccolti come mediana dell'esecuzione su 3 ripetizioni
 
 
 
